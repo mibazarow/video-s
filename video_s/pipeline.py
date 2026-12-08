@@ -5,6 +5,7 @@ from pathlib import Path
 from video_s import planner
 from video_s.context import ContextProfile
 from video_s.gates import (
+    GateResult,
     gate1_one_source,
     gate2_resolve_ready,
     gate3_fps_before_timeline,
@@ -73,6 +74,13 @@ class Pipeline:
             state = JobState.load(self.work_dir)
             if state.stage == "PLAN_APPROVED":
                 plan_md = self.work_dir / "plan" / "plan.md"
+                if not plan_md.exists():
+                    raise PipelineError("plan changed after approval")
+                gate6 = state.gates.get("6", {})
+                if not gate6.get("ok"):
+                    raise PipelineError("gate6 not recorded ok")
+                if not state.verify_approval("plan", plan_md):
+                    raise PipelineError("plan changed after approval")
                 plan_sha = (state.approvals.get("plan") or {}).get("sha256")
                 return {
                     "already_approved": True,
@@ -93,6 +101,15 @@ class Pipeline:
         self._step_plan(state)
 
         plan_md = self.work_dir / "plan" / "plan.md"
+        if state.stage != "PLAN_APPROVED":
+            raise PipelineError(f"stage is {state.stage}, not PLAN_APPROVED")
+        gate6 = state.gates.get("6", {})
+        if not gate6.get("ok"):
+            raise PipelineError("gate6 not recorded ok")
+        if not plan_md.exists():
+            raise PipelineError("plan.md missing")
+        if not state.verify_approval("plan", plan_md):
+            raise PipelineError("plan approval does not match plan.md")
         plan_sha = (state.approvals.get("plan") or {}).get("sha256")
         plan_summary = self._parse_plan_md(plan_md)
         self.journal.append("job_approved", stage=state.stage, plan_sha256=plan_sha)
@@ -129,7 +146,12 @@ class Pipeline:
         state.save(self.work_dir)
         if not gate2.ok:
             raise PipelineError(f"gate2 failed: {gate2.reason}")
-        project_fps = _parse_project_fps(gate2.reason) or fps
+        project_fps = _parse_project_fps(gate2.reason)
+        if project_fps is None:
+            gate3 = GateResult(3, False, "project fps not reported by resolve probe")
+            state.record_gate(gate3, self.journal)
+            state.save(self.work_dir)
+            raise PipelineError(f"gate3 failed: {gate3.reason}")
         gate3 = gate3_fps_before_timeline(project_fps, fps)
         state.record_gate(gate3, self.journal)
         state.save(self.work_dir)
@@ -178,6 +200,10 @@ class Pipeline:
         state.save(self.work_dir)
 
     def _step_storyboard(self, state):
+        if state.approvals.get("transcript"):
+            srt = self.work_dir / "transcript" / "source.srt"
+            if not state.verify_approval("transcript", srt):
+                raise PipelineError("transcript changed after approval")
         storyboard_json = self.work_dir / "storyboard" / "storyboard.json"
         storyboard_md = self.work_dir / "storyboard" / "storyboard.md"
         if not storyboard_json.exists():
@@ -218,6 +244,10 @@ class Pipeline:
         state.save(self.work_dir)
 
     def _step_plan(self, state):
+        storyboard_md = self.work_dir / "storyboard" / "storyboard.md"
+        if state.approvals.get("storyboard"):
+            if not state.verify_approval("storyboard", storyboard_md):
+                raise PipelineError("storyboard changed after approval")
         plan_md = self.work_dir / "plan" / "plan.md"
         if not plan_md.exists():
             segments = self._load_segments()

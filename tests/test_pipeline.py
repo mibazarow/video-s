@@ -209,6 +209,114 @@ class TestPipeline(unittest.TestCase):
         gate5 = gate5_storyboard_shown(storyboard_md, old_hash)
         self.assertFalse(gate5.ok)
 
+    def test_gate3_fails_when_fps_not_reported(self):
+        def fake_resolve_no_fps(source, fps):
+            return True, "ok without fps"
+
+        counter = {"count": 0}
+
+        def transcribe_fn(source, work_dir, terms_path=None):
+            counter["count"] += 1
+            return fake_transcribe(source, work_dir, terms_path=terms_path)
+
+        pipeline = Pipeline(
+            self.root, self.source, self.work_dir,
+            resolve_probe=fake_resolve_no_fps,
+            transcribe_fn=transcribe_fn,
+            storyboard_fn=fake_storyboard,
+            plan_fn=fake_plan,
+            answers=scripted_answers(["да", "да", "да"]),
+        )
+        with self.assertRaises(PipelineError) as ctx:
+            pipeline.run()
+        self.assertIn("project fps not reported", str(ctx.exception))
+        state = JobState.load(self.work_dir)
+        self.assertEqual(state.stage, "NEW")
+        self.assertEqual(counter["count"], 0)
+        self.assertFalse(state.gates.get("3", {}).get("ok"))
+
+    def test_plan_tamper_after_approval(self):
+        answers = scripted_answers(["да", "да", "да"])
+        pipeline = make_pipeline(self.root, self.source, self.work_dir, answers)
+        result = pipeline.run()
+        self.assertEqual(result["stage"], "PLAN_APPROVED")
+        state = JobState.load(self.work_dir)
+        self.assertEqual(state.stage, "PLAN_APPROVED")
+        plan_md = self.work_dir / "plan" / "plan.md"
+        with open(plan_md, "ab") as f:
+            f.write(b"x")
+
+        def raising_answers(prompt):
+            raise AssertionError("answers must not be called on tampered resume")
+
+        pipeline2 = make_pipeline(self.root, self.source, self.work_dir, raising_answers)
+        with self.assertRaises(PipelineError) as ctx:
+            pipeline2.run()
+        self.assertIn("plan changed after approval", str(ctx.exception))
+        state = JobState.load(self.work_dir)
+        self.assertEqual(state.stage, "PLAN_APPROVED")
+
+    def test_storyboard_tamper_before_plan(self):
+        def raising_plan(segments, duration_s, fps):
+            raise RuntimeError("stop before plan")
+
+        pipeline = Pipeline(
+            self.root, self.source, self.work_dir,
+            resolve_probe=fake_resolve,
+            transcribe_fn=fake_transcribe,
+            storyboard_fn=fake_storyboard,
+            plan_fn=raising_plan,
+            answers=scripted_answers(["да", "да"]),
+        )
+        with self.assertRaises(RuntimeError):
+            pipeline.run()
+        state = JobState.load(self.work_dir)
+        self.assertEqual(state.stage, "STORYBOARD_APPROVED")
+        self.assertIn("storyboard", state.approvals)
+        self.assertNotIn("plan", state.approvals)
+        storyboard_md = self.work_dir / "storyboard" / "storyboard.md"
+        storyboard_md.write_text("tampered", encoding="utf-8")
+
+        def raising_answers(prompt):
+            raise AssertionError("answers must not be called on tampered resume")
+
+        pipeline2 = make_pipeline(self.root, self.source, self.work_dir, raising_answers)
+        with self.assertRaises(PipelineError) as ctx:
+            pipeline2.run()
+        self.assertIn("storyboard changed after approval", str(ctx.exception))
+        state = JobState.load(self.work_dir)
+        self.assertNotIn("plan", state.approvals)
+
+    def test_transcript_tamper_before_storyboard(self):
+        def raising_storyboard(segments, duration_s, fps):
+            raise RuntimeError("stop before storyboard")
+
+        pipeline = Pipeline(
+            self.root, self.source, self.work_dir,
+            resolve_probe=fake_resolve,
+            transcribe_fn=fake_transcribe,
+            storyboard_fn=raising_storyboard,
+            plan_fn=fake_plan,
+            answers=scripted_answers(["да"]),
+        )
+        with self.assertRaises(RuntimeError):
+            pipeline.run()
+        state = JobState.load(self.work_dir)
+        self.assertEqual(state.stage, "TRANSCRIPT_APPROVED")
+        self.assertIn("transcript", state.approvals)
+        srt = self.work_dir / "transcript" / "source.srt"
+        srt.write_text("tampered", encoding="utf-8")
+
+        def raising_answers(prompt):
+            raise AssertionError("answers must not be called on tampered resume")
+
+        pipeline2 = make_pipeline(self.root, self.source, self.work_dir, raising_answers)
+        with self.assertRaises(PipelineError) as ctx:
+            pipeline2.run()
+        self.assertIn("transcript changed after approval", str(ctx.exception))
+        state = JobState.load(self.work_dir)
+        self.assertNotIn("storyboard", state.approvals)
+
     def test_no_auto_approve_flag(self):
         from video_s.cli import main
         with self.assertRaises(SystemExit):
