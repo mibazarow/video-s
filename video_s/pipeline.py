@@ -1,0 +1,299 @@
+import json
+import re
+from pathlib import Path
+
+from video_s import planner
+from video_s.context import ContextProfile
+from video_s.gates import (
+    gate1_one_source,
+    gate2_resolve_ready,
+    gate3_fps_before_timeline,
+    gate4_transcript_sane,
+    gate5_storyboard_shown,
+    gate6_plan_approved,
+)
+from video_s.journal import Journal
+from video_s.resolve_api import probe_resolve
+from video_s.state import JobState
+from video_s.tools.probe import probe_source
+from video_s.tools.transcribe import transcribe
+
+
+class PipelineError(Exception):
+    pass
+
+
+class PipelineAborted(Exception):
+    pass
+
+
+def _is_yes(answer):
+    return str(answer).strip().lower() in ("да", "д", "yes", "y")
+
+
+def _parse_project_fps(reason):
+    if not reason:
+        return None
+    m = re.search(r"fps=([\d.]+)", str(reason))
+    if not m:
+        return None
+    try:
+        return float(m.group(1))
+    except ValueError:
+        return None
+
+
+class Pipeline:
+    def __init__(self, root, source, work_dir, resolve_probe=probe_resolve,
+                 transcribe_fn=transcribe, storyboard_fn=None, plan_fn=None,
+                 llm=None, profile=None, answers=None):
+        self.root = Path(root)
+        self.source = Path(source)
+        self.work_dir = Path(work_dir)
+        self.resolve_probe = resolve_probe
+        self.transcribe_fn = transcribe_fn
+        self.llm = llm
+        self.profile = profile or ContextProfile()
+        self.answers = answers
+        if storyboard_fn is None:
+            storyboard_fn = lambda segments, duration_s, fps: planner.storyboard(
+                segments, llm, duration_s, fps, source=self.source.name
+            )
+        if plan_fn is None:
+            plan_fn = lambda segments, duration_s, fps: planner.plan_cuts(
+                segments, duration_s, fps, llm
+            )
+        self.storyboard_fn = storyboard_fn
+        self.plan_fn = plan_fn
+        self.journal = Journal(self.work_dir)
+
+    def run(self):
+        state_path = self.work_dir / "state.json"
+        if state_path.exists():
+            state = JobState.load(self.work_dir)
+            if state.stage == "PLAN_APPROVED":
+                plan_md = self.work_dir / "plan" / "plan.md"
+                plan_sha = (state.approvals.get("plan") or {}).get("sha256")
+                return {
+                    "already_approved": True,
+                    "stage": state.stage,
+                    "plan": str(plan_md),
+                    "plan_sha256": plan_sha,
+                }
+            if state.source_path != str(self.source):
+                raise PipelineError(f"state belongs to different source: {state.source_path}")
+        else:
+            state = JobState.init_new(self.source, self.work_dir)
+            self.journal.append("job_started", source=str(self.source), work_dir=str(self.work_dir))
+
+        self._step_probe(state)
+        self._step_transcribe(state)
+        self._step_transcript_review(state)
+        self._step_storyboard(state)
+        self._step_plan(state)
+
+        plan_md = self.work_dir / "plan" / "plan.md"
+        plan_sha = (state.approvals.get("plan") or {}).get("sha256")
+        plan_summary = self._parse_plan_md(plan_md)
+        self.journal.append("job_approved", stage=state.stage, plan_sha256=plan_sha)
+        state.save(self.work_dir)
+        return {
+            "stage": "PLAN_APPROVED",
+            "plan": str(plan_md),
+            "plan_sha256": plan_sha,
+            "cuts": plan_summary["cuts"],
+            "removed_s": plan_summary["removed_s"],
+            "segments": self._segments_count(),
+            "fps": self._fps(),
+            "duration_s": self._duration(),
+        }
+
+    def _step_probe(self, state):
+        probe_json = self.work_dir / "probe.json"
+        if state.stage != "NEW" and probe_json.exists():
+            return
+        gate1 = gate1_one_source(self.root)
+        state.record_gate(gate1, self.journal)
+        state.save(self.work_dir)
+        if not gate1.ok:
+            raise PipelineError(f"gate1 failed: {gate1.reason}")
+        facts = probe_source(self.source, self.work_dir)
+        self.journal.append("tool", tool="probe", duration_s=facts.get("duration_s"), fps=facts.get("fps"))
+        probe_json.write_text(json.dumps(facts, ensure_ascii=False, indent=2), encoding="utf-8")
+        fps = facts.get("fps")
+        duration = facts.get("duration_s")
+        if fps is None or duration is None:
+            raise PipelineError("probe returned no fps/duration")
+        gate2 = gate2_resolve_ready(self.source, fps, self.resolve_probe)
+        state.record_gate(gate2, self.journal)
+        state.save(self.work_dir)
+        if not gate2.ok:
+            raise PipelineError(f"gate2 failed: {gate2.reason}")
+        project_fps = _parse_project_fps(gate2.reason) or fps
+        gate3 = gate3_fps_before_timeline(project_fps, fps)
+        state.record_gate(gate3, self.journal)
+        state.save(self.work_dir)
+        if not gate3.ok:
+            raise PipelineError(f"gate3 failed: {gate3.reason}")
+        if state.stage == "NEW":
+            state.transition("PROBE_READY", "probe ok", self.journal)
+            state.save(self.work_dir)
+
+    def _step_transcribe(self, state):
+        source_json = self.work_dir / "transcript" / "source.json"
+        if source_json.exists():
+            if state.stage == "PROBE_READY":
+                state.transition("TRANSCRIBED", "transcribe done", self.journal)
+                state.transition("TRANSCRIPT_REVIEW", "transcript ready", self.journal)
+                state.save(self.work_dir)
+            return
+        facts = self.transcribe_fn(self.source, self.work_dir, terms_path=self.root / "terms.txt")
+        self.journal.append("tool", tool="transcribe", segments=len(facts.get("segments", [])))
+        srt = self.work_dir / "transcript" / "source.srt"
+        gate4 = gate4_transcript_sane(srt)
+        state.record_gate(gate4, self.journal)
+        state.save(self.work_dir)
+        if not gate4.ok:
+            raise PipelineError(f"gate4 failed: {gate4.reason}")
+        if state.stage == "PROBE_READY":
+            state.transition("TRANSCRIBED", "transcribe done", self.journal)
+            state.transition("TRANSCRIPT_REVIEW", "transcript ready", self.journal)
+            state.save(self.work_dir)
+
+    def _step_transcript_review(self, state):
+        if state.stage != "TRANSCRIPT_REVIEW":
+            return
+        srt = self.work_dir / "transcript" / "source.srt"
+        if state.verify_approval("transcript", srt):
+            state.transition("TRANSCRIPT_APPROVED", "transcript approved", self.journal)
+            state.save(self.work_dir)
+            return
+        answer = self.answers("Транскрипт: оставить как есть? [да/нет]")
+        self.journal.append("human_answer", prompt="Транскрипт: оставить как есть? [да/нет]", answer=answer)
+        if not _is_yes(answer):
+            state.save(self.work_dir)
+            raise PipelineAborted("transcript rejected")
+        state.approve("transcript", srt, self.journal)
+        state.transition("TRANSCRIPT_APPROVED", "transcript approved", self.journal)
+        state.save(self.work_dir)
+
+    def _step_storyboard(self, state):
+        storyboard_json = self.work_dir / "storyboard" / "storyboard.json"
+        storyboard_md = self.work_dir / "storyboard" / "storyboard.md"
+        if not storyboard_json.exists():
+            segments = self._load_segments()
+            duration_s = self._duration()
+            fps = self._fps()
+            storyboard = self.storyboard_fn(segments, duration_s, fps)
+            storyboard_json.parent.mkdir(parents=True, exist_ok=True)
+            storyboard_json.write_text(json.dumps(storyboard, ensure_ascii=False, indent=2), encoding="utf-8")
+            planner.write_storyboard_md(storyboard, storyboard_md)
+            if state.stage == "TRANSCRIPT_APPROVED":
+                state.transition("STORYBOARD", "storyboard ready", self.journal)
+                state.save(self.work_dir)
+        if state.stage != "STORYBOARD":
+            return
+        print(storyboard_md.read_text(encoding="utf-8"))
+        if state.verify_approval("storyboard", storyboard_md):
+            gate5 = gate5_storyboard_shown(storyboard_md, state.approvals["storyboard"]["sha256"])
+            state.record_gate(gate5, self.journal)
+            state.save(self.work_dir)
+            if not gate5.ok:
+                raise PipelineError(f"gate5 failed: {gate5.reason}")
+            state.transition("STORYBOARD_APPROVED", "storyboard approved", self.journal)
+            state.save(self.work_dir)
+            return
+        answer = self.answers("Раскадровка верна? [да/нет]")
+        self.journal.append("human_answer", prompt="Раскадровка верна? [да/нет]", answer=answer)
+        if not _is_yes(answer):
+            state.save(self.work_dir)
+            raise PipelineAborted("storyboard rejected")
+        state.approve("storyboard", storyboard_md, self.journal)
+        gate5 = gate5_storyboard_shown(storyboard_md, state.approvals["storyboard"]["sha256"])
+        state.record_gate(gate5, self.journal)
+        state.save(self.work_dir)
+        if not gate5.ok:
+            raise PipelineError(f"gate5 failed: {gate5.reason}")
+        state.transition("STORYBOARD_APPROVED", "storyboard approved", self.journal)
+        state.save(self.work_dir)
+
+    def _step_plan(self, state):
+        plan_md = self.work_dir / "plan" / "plan.md"
+        if not plan_md.exists():
+            segments = self._load_segments()
+            duration_s = self._duration()
+            fps = self._fps()
+            plan = self.plan_fn(segments, duration_s, fps)
+            planner.write_plan_md(plan, self.source.name, duration_s, fps, plan_md)
+            if state.stage == "STORYBOARD_APPROVED":
+                state.transition("PLAN_DRAFT", "plan ready", self.journal)
+                state.save(self.work_dir)
+        if state.stage != "PLAN_DRAFT":
+            return
+        plan_summary = self._parse_plan_md(plan_md)
+        print(self._plan_summary(plan_md, plan_summary))
+        if state.verify_approval("plan", plan_md):
+            gate6 = gate6_plan_approved(plan_md, state.approvals["plan"]["sha256"])
+            state.record_gate(gate6, self.journal)
+            state.save(self.work_dir)
+            if not gate6.ok:
+                raise PipelineError(f"gate6 failed: {gate6.reason}")
+            state.transition("PLAN_APPROVED", "plan approved", self.journal)
+            state.save(self.work_dir)
+            return
+        answer = self.answers("Резать? [да/нет]")
+        self.journal.append("human_answer", prompt="Резать? [да/нет]", answer=answer)
+        if not _is_yes(answer):
+            state.save(self.work_dir)
+            raise PipelineAborted("plan rejected")
+        state.approve("plan", plan_md, self.journal)
+        gate6 = gate6_plan_approved(plan_md, state.approvals["plan"]["sha256"])
+        state.record_gate(gate6, self.journal)
+        state.save(self.work_dir)
+        if not gate6.ok:
+            raise PipelineError(f"gate6 failed: {gate6.reason}")
+        state.transition("PLAN_APPROVED", "plan approved", self.journal)
+        state.save(self.work_dir)
+
+    def _load_segments(self):
+        source_json = self.work_dir / "transcript" / "source.json"
+        data = json.loads(source_json.read_text(encoding="utf-8"))
+        return data.get("segments", [])
+
+    def _fps(self):
+        probe_json = self.work_dir / "probe.json"
+        if probe_json.exists():
+            facts = json.loads(probe_json.read_text(encoding="utf-8"))
+            return facts.get("fps")
+        return None
+
+    def _duration(self):
+        probe_json = self.work_dir / "probe.json"
+        if probe_json.exists():
+            facts = json.loads(probe_json.read_text(encoding="utf-8"))
+            return facts.get("duration_s")
+        return None
+
+    def _segments_count(self):
+        return len(self._load_segments())
+
+    def _parse_plan_md(self, plan_md):
+        text = plan_md.read_text(encoding="utf-8")
+        cuts = 0
+        removed_s = 0.0
+        for line in text.splitlines():
+            if line.startswith("- cuts:"):
+                cuts = int(line.split(":", 1)[1].strip())
+            elif line.startswith("- removed:"):
+                removed_s = float(line.split(":", 1)[1].strip().rstrip("s"))
+        return {"cuts": cuts, "removed_s": removed_s}
+
+    def _plan_summary(self, plan_md, plan_summary):
+        text = plan_md.read_text(encoding="utf-8")
+        lines = [
+            f"План: {plan_summary['cuts']} вырезок, удалено {plan_summary['removed_s']:.1f} с",
+        ]
+        for line in text.splitlines():
+            if "quote_first=" in line and "quote_last=" in line:
+                lines.append(f"  {line.strip()}")
+        return "\n".join(lines)
