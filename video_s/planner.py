@@ -238,6 +238,65 @@ def _validate_cuts(data, segments, duration_s, fps):
     return out
 
 
+def plan_from_storyboard(storyboard, segments, duration_s, fps):
+    if not isinstance(storyboard, dict):
+        raise PlannerError("storyboard is not an object")
+    blocks = storyboard.get("blocks")
+    if not isinstance(blocks, list) or not blocks:
+        raise PlannerError("storyboard has no blocks")
+    duration_s = float(duration_s)
+    fps = float(fps)
+    seg_by_id = {s["id"]: s for s in segments}
+    # "ask" blocks are treated as keep in M0 (the human approved the storyboard)
+    cut_blocks = []
+    for b in blocks:
+        if not isinstance(b, dict):
+            raise PlannerError("block is not an object")
+        if b.get("verdict") != "cut":
+            continue
+        from_seg = b.get("from_seg")
+        to_seg = b.get("to_seg")
+        if isinstance(from_seg, bool) or isinstance(to_seg, bool):
+            raise PlannerError("from_seg/to_seg must be ints")
+        if not isinstance(from_seg, int) or not isinstance(to_seg, int):
+            raise PlannerError("from_seg/to_seg must be ints")
+        if from_seg > to_seg:
+            raise PlannerError("block range is inverted")
+        cut_blocks.append(b)
+    if not cut_blocks:
+        raise PlannerError("storyboard has no cut blocks")
+    cut_blocks.sort(key=lambda b: b["from_seg"])
+    groups = []
+    for b in cut_blocks:
+        if groups and b["from_seg"] == groups[-1][-1]["to_seg"] + 1:
+            groups[-1].append(b)
+        else:
+            groups.append([b])
+    cuts = []
+    for group in groups:
+        first_seg = seg_by_id.get(group[0]["from_seg"])
+        last_seg = seg_by_id.get(group[-1]["to_seg"])
+        if first_seg is None or last_seg is None:
+            raise PlannerError("segment id not found")
+        from_frame = round(float(first_seg["start"]) * fps)
+        to_frame = round(float(last_seg["end"]) * fps)
+        if to_frame <= from_frame:
+            raise PlannerError("cut range is empty")
+        reason = "; ".join(b["reason"] for b in group if isinstance(b.get("reason"), str) and b["reason"].strip())
+        if not reason:
+            raise PlannerError("reason missing")
+        cuts.append({
+            "from_frame": from_frame,
+            "to_frame": to_frame,
+            "quote_first": first_seg["text"],
+            "quote_last": last_seg["text"],
+            "reason": reason,
+        })
+    validated = _validate_cuts({"cuts": cuts}, segments, duration_s, fps)
+    removed_s = sum((c["to_frame"] - c["from_frame"]) / fps for c in validated)
+    return {"cuts": validated, "cut_count": len(validated), "removed_s": removed_s}
+
+
 def plan_cuts(segments, duration_s, fps, llm):
     if not segments:
         raise PlannerError("no segments")

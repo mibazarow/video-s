@@ -9,6 +9,7 @@ from video_s.planner import (
     PlannerError,
     extract_json,
     plan_cuts,
+    plan_from_storyboard,
     storyboard,
     write_plan_md,
     write_storyboard_md,
@@ -173,6 +174,87 @@ class TestPlanCuts(unittest.TestCase):
         with self.assertRaises(PlannerError):
             plan_cuts(segments, duration_s=120.0, fps=30.0, llm=llm)
         self.assertEqual(len(llm.calls), 2)
+
+
+def storyboard_with_cut(cut_blocks, keep_blocks=None):
+    blocks = []
+    for b in (keep_blocks or []):
+        blocks.append(b)
+    for b in cut_blocks:
+        blocks.append(b)
+    blocks.sort(key=lambda b: b["from_seg"])
+    return {"source": "test.mp4", "duration_s": 120.0, "blocks": blocks, "forced_edge_blocks": 0}
+
+
+def keep_block(from_seg, to_seg, reason="intro"):
+    return {"from_seg": from_seg, "to_seg": to_seg, "verdict": "keep",
+            "quote_first": f"segment {from_seg} text", "quote_last": f"segment {to_seg} text",
+            "reason": reason, "start": (from_seg - 1) * 6.0, "end": (to_seg - 1) * 6.0 + 5.0}
+
+
+def cut_block(from_seg, to_seg, reason="оффтоп"):
+    return {"from_seg": from_seg, "to_seg": to_seg, "verdict": "cut",
+            "quote_first": f"segment {from_seg} text", "quote_last": f"segment {to_seg} text",
+            "reason": reason, "start": (from_seg - 1) * 6.0, "end": (to_seg - 1) * 6.0 + 5.0}
+
+
+class TestPlanFromStoryboard(unittest.TestCase):
+    def test_cut_block_one_cut(self):
+        segments = make_segments(20, step=6.0, dur=5.0)
+        sb = storyboard_with_cut([cut_block(6, 10)], [keep_block(1, 5), keep_block(11, 20)])
+        plan = plan_from_storyboard(sb, segments, duration_s=120.0, fps=30.0)
+        self.assertEqual(plan["cut_count"], 1)
+        cut = plan["cuts"][0]
+        self.assertEqual(cut["from_frame"], round(30.0 * 30.0))
+        self.assertEqual(cut["to_frame"], round(59.0 * 30.0))
+        self.assertEqual(cut["quote_first"], "segment 6 text")
+        self.assertEqual(cut["quote_last"], "segment 10 text")
+        self.assertEqual(cut["reason"], "оффтоп")
+        self.assertAlmostEqual(plan["removed_s"], (1770 - 900) / 30.0, places=5)
+
+    def test_adjacent_cut_blocks_merge(self):
+        segments = make_segments(20, step=6.0, dur=5.0)
+        sb = storyboard_with_cut([cut_block(6, 8, "оффтоп"), cut_block(9, 10, "пауза")],
+                                [keep_block(1, 5), keep_block(11, 20)])
+        plan = plan_from_storyboard(sb, segments, duration_s=120.0, fps=30.0)
+        self.assertEqual(plan["cut_count"], 1)
+        cut = plan["cuts"][0]
+        self.assertEqual(cut["from_frame"], round(30.0 * 30.0))
+        self.assertEqual(cut["to_frame"], round(59.0 * 30.0))
+        self.assertEqual(cut["quote_first"], "segment 6 text")
+        self.assertEqual(cut["quote_last"], "segment 10 text")
+        self.assertEqual(cut["reason"], "оффтоп; пауза")
+
+    def test_non_adjacent_cut_blocks_stay_separate(self):
+        segments = make_segments(20, step=6.0, dur=5.0)
+        sb = storyboard_with_cut([cut_block(6, 7, "оффтоп"), cut_block(9, 10, "пауза")],
+                                [keep_block(1, 5), keep_block(8, 8), keep_block(11, 20)])
+        plan = plan_from_storyboard(sb, segments, duration_s=120.0, fps=30.0)
+        self.assertEqual(plan["cut_count"], 2)
+        self.assertEqual(plan["cuts"][0]["from_frame"], round(30.0 * 30.0))
+        self.assertEqual(plan["cuts"][0]["to_frame"], round(41.0 * 30.0))
+        self.assertEqual(plan["cuts"][1]["from_frame"], round(48.0 * 30.0))
+        self.assertEqual(plan["cuts"][1]["to_frame"], round(59.0 * 30.0))
+
+    def test_no_cut_blocks_raises(self):
+        segments = make_segments(20, step=6.0, dur=5.0)
+        sb = storyboard_with_cut([], [keep_block(1, 20)])
+        with self.assertRaises(PlannerError) as ctx:
+            plan_from_storyboard(sb, segments, duration_s=120.0, fps=30.0)
+        self.assertIn("no cut blocks", str(ctx.exception))
+
+    def test_plan_passes_gate6_with_hash(self):
+        segments = make_segments(20, step=6.0, dur=5.0)
+        sb = storyboard_with_cut([cut_block(6, 10)], [keep_block(1, 5), keep_block(11, 20)])
+        plan = plan_from_storyboard(sb, segments, duration_s=120.0, fps=30.0)
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "plan.md"
+            write_plan_md(plan, "test.mp4", 120.0, 30.0, path)
+            text = path.read_text(encoding="utf-8")
+            self.assertIn("quote_first=", text)
+            self.assertIn("quote_last=", text)
+            r = gate6_plan_approved(path, hash_file(path))
+            self.assertTrue(r.ok, r.reason)
 
 
 class TestWritePlanMd(unittest.TestCase):

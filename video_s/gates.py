@@ -103,6 +103,9 @@ def gate4_transcript_sane(srt_path):
     segments = _parse_srt(text)
     if not segments:
         return GateResult(4, False, "empty SRT", {})
+    for i, s in enumerate(segments, start=1):
+        if not _normalize_text(s["text"]):
+            return GateResult(4, False, "empty segment text", {"id": i})
     if len(segments) <= 10:
         return GateResult(4, False, f"too few segments: {len(segments)}", {"segments": len(segments)})
     normalized = [_normalize_text(s["text"]) for s in segments]

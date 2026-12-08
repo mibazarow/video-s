@@ -15,11 +15,11 @@ FIXTURES = ROOT / "tests" / "fixtures"
 FFMPEG = "/opt/homebrew/bin/ffmpeg"
 
 
-def make_dummy_mp4(path):
+def make_dummy_mp4(path, duration=1, size="1280x720"):
     subprocess.run(
-        [FFMPEG, "-nostdin", "-y", "-f", "lavfi", "-i", "color=c=red:s=1280x720:d=1:r=30",
+        [FFMPEG, "-nostdin", "-y", "-f", "lavfi", "-i", f"color=c=red:s={size}:d={duration}:r=30",
          "-c:v", "libx264", "-pix_fmt", "yuv420p", str(path)],
-        capture_output=True, text=True, timeout=30, check=True,
+        capture_output=True, text=True, timeout=60, check=True,
     )
 
 
@@ -66,7 +66,7 @@ def fake_storyboard(segments, duration_s, fps):
     return {"source": "sample_transcript.mp4", "duration_s": duration_s, "blocks": blocks, "forced_edge_blocks": 0}
 
 
-def fake_plan(segments, duration_s, fps):
+def fake_plan(storyboard, segments, duration_s, fps):
     fps = float(fps)
     # cut 1: tangent (segments 19-24, 60-88.5s)
     from_s = 60.0
@@ -257,7 +257,7 @@ class TestPipeline(unittest.TestCase):
         self.assertEqual(state.stage, "PLAN_APPROVED")
 
     def test_storyboard_tamper_before_plan(self):
-        def raising_plan(segments, duration_s, fps):
+        def raising_plan(storyboard, segments, duration_s, fps):
             raise RuntimeError("stop before plan")
 
         pipeline = Pipeline(
@@ -305,7 +305,15 @@ class TestPipeline(unittest.TestCase):
         self.assertEqual(state.stage, "TRANSCRIPT_APPROVED")
         self.assertIn("transcript", state.approvals)
         srt = self.work_dir / "transcript" / "source.srt"
-        srt.write_text("tampered", encoding="utf-8")
+        lines = []
+        for i in range(12):
+            start = i * 4
+            end = start + 3
+            lines.append(str(i + 1))
+            lines.append(f"00:00:{start:02d},000 --> 00:00:{end:02d},000")
+            lines.append(f"tampered segment {i}")
+            lines.append("")
+        srt.write_text("\n".join(lines), encoding="utf-8")
 
         def raising_answers(prompt):
             raise AssertionError("answers must not be called on tampered resume")
@@ -316,6 +324,55 @@ class TestPipeline(unittest.TestCase):
         self.assertIn("transcript changed after approval", str(ctx.exception))
         state = JobState.load(self.work_dir)
         self.assertNotIn("storyboard", state.approvals)
+
+    def test_default_plan_fn_from_storyboard(self):
+        make_dummy_mp4(self.source, duration=120, size="320x180")
+        pipeline = Pipeline(
+            self.root, self.source, self.work_dir,
+            resolve_probe=fake_resolve,
+            transcribe_fn=fake_transcribe,
+            storyboard_fn=fake_storyboard,
+            answers=scripted_answers(["да", "да", "да"]),
+        )
+        result = pipeline.run()
+        self.assertEqual(result["stage"], "PLAN_APPROVED")
+        self.assertGreaterEqual(result["cuts"], 1)
+        state = JobState.load(self.work_dir)
+        plan_md = Path(result["plan"])
+        gate6 = gate6_plan_approved(plan_md, state.approvals["plan"]["sha256"])
+        self.assertTrue(gate6.ok)
+
+    def test_skip_path_gate4_fails(self):
+        transcript = self.work_dir / "transcript"
+        transcript.mkdir(parents=True)
+        (transcript / "source.json").write_text(json.dumps({
+            "source": str(self.source), "language": "ru", "vad": "skipped(no-model)",
+            "model": "ggml-large-v3", "segment_filter": "drop_empty",
+            "segments": [{"id": 1, "start": 0.0, "end": 3.0, "text": "segment 1"}],
+        }), encoding="utf-8")
+        (transcript / "source.srt").write_text(
+            "1\n00:00:00,000 --> 00:00:03,000\n\n", encoding="utf-8"
+        )
+        state = JobState(name=self.source.stem, source_path=str(self.source), stage="PROBE_READY")
+        state.save(self.work_dir)
+        counter = {"count": 0}
+
+        def transcribe_fn(source, work_dir, terms_path=None):
+            counter["count"] += 1
+            return fake_transcribe(source, work_dir, terms_path=terms_path)
+
+        pipeline = Pipeline(
+            self.root, self.source, self.work_dir,
+            resolve_probe=fake_resolve,
+            transcribe_fn=transcribe_fn,
+            storyboard_fn=fake_storyboard,
+            plan_fn=fake_plan,
+            answers=scripted_answers(["да", "да", "да"]),
+        )
+        with self.assertRaises(PipelineError) as ctx:
+            pipeline.run()
+        self.assertIn("gate4 failed", str(ctx.exception))
+        self.assertEqual(counter["count"], 0)
 
     def test_no_auto_approve_flag(self):
         from video_s.cli import main

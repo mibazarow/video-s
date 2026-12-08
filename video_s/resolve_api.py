@@ -20,14 +20,18 @@ def probe_resolve(source, fps):
             return False, "GetProjectManager returned None"
         name = Path(source).stem
         project = pm.GetCurrentProject()
+        if project is not None and project.GetName() == name:
+            pass
+        else:
+            project = pm.LoadProject(name)
+            if project is None:
+                project = pm.CreateProject(name)
         if project is None:
-            project = pm.CreateProject(name)
-        if project is None:
-            return False, "could not get or create project"
+            return False, f"could not get or create project {name}"
         project.SetSetting("timelineFrameRate", str(fps))
         actual = project.GetSetting("timelineFrameRate")
         if abs(float(actual) - float(fps)) > 0.01:
             return False, f"timelineFrameRate mismatch: set {fps}, got {actual}"
-        return True, f"project={name} fps={actual}"
+        return True, f"project={project.GetName()} fps={actual}"
     except Exception as e:
         return False, f"{type(e).__name__}: {e}"

@@ -1,11 +1,10 @@
 import json
 import os
-import shutil
 import subprocess
 import time
 from pathlib import Path
 
-from video_s.gates import _parse_srt, gate4_transcript_sane
+from video_s.gates import _normalize_text, _parse_srt, gate4_transcript_sane
 
 FFMPEG = "/opt/homebrew/bin/ffmpeg"
 WHISPER = "/opt/homebrew/bin/whisper-cli"
@@ -13,6 +12,24 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 MODEL = Path(os.environ.get("VIDEO_S_WHISPER_MODEL", PROJECT_ROOT / "models" / "ggml-large-v3.bin"))
 FFMPEG_TIMEOUT_S = 600
 WHISPER_TIMEOUT_S = 1800
+
+
+def _fmt_srt_time(seconds):
+    seconds = max(0.0, float(seconds))
+    h = int(seconds // 3600)
+    m = int((seconds % 3600) // 60)
+    s = int(seconds % 60)
+    ms = int(round((seconds - int(seconds)) * 1000))
+    if ms == 1000:
+        ms = 0
+        s += 1
+        if s == 60:
+            s = 0
+            m += 1
+            if m == 60:
+                m = 0
+                h += 1
+    return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
 
 
 def _run(argv, timeout, log_path):
@@ -48,7 +65,7 @@ def transcribe(source, work_dir, terms_path=None):
         logs / "ffmpeg-audio.log",
     )
 
-    argv = [WHISPER, "-m", str(MODEL), "-f", str(wav), "-l", "ru", "-bs", "5", "-ml", "1", "-of", str(transcript_dir / "source.raw"), "-osrt", "-ojf"]
+    argv = [WHISPER, "-m", str(MODEL), "-f", str(wav), "-l", "ru", "-bs", "5", "-of", str(transcript_dir / "source.raw"), "-osrt", "-ojf"]
     terms_path = Path(terms_path) if terms_path else None
     if terms_path and terms_path.exists():
         terms = " ".join(line.strip() for line in terms_path.read_text(encoding="utf-8").splitlines() if line.strip())
@@ -59,11 +76,21 @@ def transcribe(source, work_dir, terms_path=None):
 
     if not raw_srt.exists():
         raise RuntimeError("whisper produced no SRT")
-    shutil.copyfile(raw_srt, srt)
 
     segments = []
-    for i, seg in enumerate(_parse_srt(raw_srt.read_text(encoding="utf-8")), start=1):
-        segments.append({"id": i, "start": seg["start"], "end": seg["end"], "text": seg["text"]})
+    for seg in _parse_srt(raw_srt.read_text(encoding="utf-8")):
+        text = seg["text"].strip()
+        if not _normalize_text(text):
+            continue
+        segments.append({"id": len(segments) + 1, "start": seg["start"], "end": seg["end"], "text": text})
+
+    lines = []
+    for s in segments:
+        lines.append(str(s["id"]))
+        lines.append(f"{_fmt_srt_time(s['start'])} --> {_fmt_srt_time(s['end'])}")
+        lines.append(s["text"])
+        lines.append("")
+    srt.write_text("\n".join(lines), encoding="utf-8")
 
     gate = gate4_transcript_sane(srt)
     if not gate.ok:
@@ -76,6 +103,7 @@ def transcribe(source, work_dir, terms_path=None):
         "vad": "skipped(no-model)",
         "model": "ggml-large-v3",
         "no_hallucination_filter": True,
+        "segment_filter": "drop_empty",
         "segments": segments,
     }
     (transcript_dir / "source.json").write_text(json.dumps(source_json, ensure_ascii=False, indent=2), encoding="utf-8")

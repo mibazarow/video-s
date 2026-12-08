@@ -61,8 +61,8 @@ class Pipeline:
                 segments, llm, duration_s, fps, source=self.source.name
             )
         if plan_fn is None:
-            plan_fn = lambda segments, duration_s, fps: planner.plan_cuts(
-                segments, duration_s, fps, llm
+            plan_fn = lambda storyboard, segments, duration_s, fps: planner.plan_from_storyboard(
+                storyboard, segments, duration_s, fps
             )
         self.storyboard_fn = storyboard_fn
         self.plan_fn = plan_fn
@@ -164,6 +164,12 @@ class Pipeline:
     def _step_transcribe(self, state):
         source_json = self.work_dir / "transcript" / "source.json"
         if source_json.exists():
+            srt = self.work_dir / "transcript" / "source.srt"
+            gate4 = gate4_transcript_sane(srt)
+            state.record_gate(gate4, self.journal)
+            state.save(self.work_dir)
+            if not gate4.ok:
+                raise PipelineError(f"gate4 failed: {gate4.reason}")
             if state.stage == "PROBE_READY":
                 state.transition("TRANSCRIBED", "transcribe done", self.journal)
                 state.transition("TRANSCRIPT_REVIEW", "transcript ready", self.journal)
@@ -253,7 +259,9 @@ class Pipeline:
             segments = self._load_segments()
             duration_s = self._duration()
             fps = self._fps()
-            plan = self.plan_fn(segments, duration_s, fps)
+            storyboard_json = self.work_dir / "storyboard" / "storyboard.json"
+            storyboard = json.loads(storyboard_json.read_text(encoding="utf-8"))
+            plan = self.plan_fn(storyboard, segments, duration_s, fps)
             planner.write_plan_md(plan, self.source.name, duration_s, fps, plan_md)
             if state.stage == "STORYBOARD_APPROVED":
                 state.transition("PLAN_DRAFT", "plan ready", self.journal)

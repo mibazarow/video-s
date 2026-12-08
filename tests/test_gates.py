@@ -127,6 +127,24 @@ class TestGate4(unittest.TestCase):
             r = gate4_transcript_sane(p)
             self.assertFalse(r.ok)
 
+    def test_empty_segment_text_fails(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "source.srt"
+            lines = []
+            for i in range(13):
+                start = i * 4
+                end = start + 3
+                lines.append(str(i + 1))
+                lines.append(f"00:00:{start:02d},000 --> 00:00:{end:02d},000")
+                if i != 5:
+                    lines.append(f"segment {i}")
+                lines.append("")
+            p.write_text("\n".join(lines), encoding="utf-8")
+            r = gate4_transcript_sane(p)
+            self.assertFalse(r.ok)
+            self.assertEqual(r.reason, "empty segment text")
+            self.assertEqual(r.data["id"], 6)
+
     def test_empty_fails(self):
         with tempfile.TemporaryDirectory() as td:
             p = Path(td) / "source.srt"
