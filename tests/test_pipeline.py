@@ -374,6 +374,11 @@ class TestPipeline(unittest.TestCase):
         self.assertIn("gate4 failed", str(ctx.exception))
         self.assertEqual(counter["count"], 0)
 
+    def test_default_storyboard_requires_llm(self):
+        with self.assertRaises(PipelineError) as ctx:
+            Pipeline(self.root, self.source, self.work_dir, answers=scripted_answers(["да"]))
+        self.assertIn("LLM client required", str(ctx.exception))
+
     def test_no_auto_approve_flag(self):
         from video_s.cli import main
         with self.assertRaises(SystemExit):

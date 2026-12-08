@@ -50,6 +50,66 @@
 - Проект `resolve_probe` создан в Resolve, fps = 30.0.
 - Резка/рендер не запускались (по заданию).
 
+## Живой E2E (не приёмка)
+
+Дата: 2026-12-08. Один прогон CLI до `PLAN_APPROVED` с реальным Resolve и реальным локальным LLM. **Это не приёмка ТЗ** — исходник синтетический (color), транскрипт — статическая фикстура.
+
+### Что сделано
+
+- CLI (`video_s/cli.py`) теперь создаёт LLM-клиент: `base = os.environ.get("VIDEO_S_LLM_BASE", DEFAULT_BASE)`, `client = LLMClient(LLMConfig(base_url=base, model=default_model(base)))`, `llm=client` в `Pipeline`.
+- `video_s/pipeline.py`: при `storyboard_fn is None and llm is None` — `PipelineError("LLM client required for storyboard")` при построении (fail-closed).
+- Тест: `Pipeline(..., llm=None)` с дефолтным `storyboard_fn` падает с `PipelineError`. 103 теста, все зелёные.
+
+### Исходник и транскрипт (синтетика)
+
+- `tests/tmp/e2e/MONTAZ/sample.mp4` — ffmpeg color `0x1a2430`, 1280×720, 30 fps, 179.0 с (ffprobe: `r_frame_rate=30/1`, duration=179.000000).
+- `work/sample/transcript/source.json` + `source.srt` — копия статической фикстуры `tests/fixtures/sample_transcript.json` (40 сегментов, ids 1..40, duration 178.0 с). Это **не** реальная транскрипция.
+
+### Resolve
+
+- Resolve Studio запущен (`open -a "DaVinci Resolve Studio"` один раз), probe прошёл на 3-й попытке (~10 с).
+- Проект: `sample`, `timelineFrameRate` = `30.0` (проверено через scripting API после прогона).
+
+### LLM-раскадровка (реальный вызов)
+
+- Модель: `Inkling-2-Mini` (`http://192.168.1.122:8080/v1`).
+- 7 блоков: 5 keep + 1 cut + 1 ask; 2 forced edge blocks (первые/последние 30 с).
+- Cut-блок: [19-24] 60.0–88.5 с (оффтоп про кофе).
+- Время шага раскадровки (LLM): ~84 с (16:14:34 → 16:15:58).
+
+### План (детерминированный из раскадровки)
+
+- 1 вырезка: 00:01:00.000–00:01:28.500, frames=1800-2655, removed_s = 28.5 с.
+- plan sha256: `799ac0f409bfd84417c18ddc98070391827b6c23f1ae6d3e3ecc53ac726c4d92`.
+- gate6: ok (cut_lines=1).
+
+### Итог
+
+- Финальный этап: `PLAN_APPROVED`. Гейты 1–6: ok (1: ok, 2: project=sample fps=30.0, 3: ok, 4: 40 сегментов, 5: ok, 6: ok).
+- Approvals: transcript `bba8d554…`, storyboard `f8218314…`, plan `799ac0f4…`.
+- Время всего CLI: 84 с (exit 0).
+
+### Whisper re-check (после фикса сегментации)
+
+- Фикстура: `tests/tmp/short2/short2.mp4` — 91.6 с (чуть больше целевых 75–85 с), 30 fps, 1280×720, h264+aac; 6 пауз `[[slnc 1200]]`, greeting/filler/tangent/farewell, `say -v Milena`.
+- `transcribe()`: успех, 11.0 с (один вызов, без таймаута).
+- 20 сегментов (не 221 фрагмент), max 85 символов, gate4 = ok (max_ladder = 1, >10 сегментов).
+- first_text = `Здравствуйте, это проверка транскрипции после исправления сегментации.`
+- last_text = `Спасибо за внимание, до свидания.`
+- VAD: `skipped(no-model)` (Silero VAD не установлен).
+- Нет сегментов из 1 символа; first/last — полные предложения (>3 символов).
+
+### Дисклеймер
+
+Исходник — синтетический color-mp4, транскрипт — статическая фикстура. Это **не** приёмка ТЗ «прогон до PLAN_APPROVED на реальном файле».
+
+### Оставшиеся блокеры
+
+- Нет реального исходника в `/Users/mb/Movies/MONTAZ` — приёмка M0 не выполнена.
+- TZ path mismatch: ТЗ говорит `Developer/Scripting`, код использует `ResolvePython/lib/modules` — расхождение зафиксировано, не исправлено (ТЗ не правим).
+- Нет Silero VAD — VAD пропущен (`skipped(no-model)`).
+- Фильтр галлюцинаций отложен до M1.
+
 ## Блокеры
 
 - Нет реального исходника в `/Users/mb/Movies/MONTAZ` — приёмка M0 («прогон до PLAN_APPROVED на реальном файле») не выполнена.
@@ -57,11 +117,11 @@
 - TZ path mismatch: ТЗ говорит `Developer/Scripting`, код использует `ResolvePython/lib/modules` — расхождение зафиксировано, не исправлено (ТЗ не правим).
 - Нет Silero VAD — VAD пропущен (`skipped(no-model)`).
 - Фильтр галлюцинаций отложен до M1.
-- `-ml 1` в `transcribe.py` — баг, ломает качество транскрипта (221 фрагмент).
+- `-ml 1` в `transcribe.py` — исправлен (commit 3d0a25c); whisper re-check ниже.
 
 ## Честное заявление
 
-M0 acceptance «один прогон до PLAN_APPROVED на реальном файле» **не выполнен**. Недостаёт: один реальный mp4 в `MONTAZ` + запущенный Resolve Studio с внешним скриптованием. Статический пайплайн (мок) проходит; живой LLM-планировщик работает; whisper работает, но с багом `-ml 1`; Resolve probe проходит.
+M0 acceptance «один прогон до PLAN_APPROVED на реальном файле» **не выполнен**. Недостаёт: один реальный mp4 в `MONTAZ` + запущенный Resolve Studio с внешним скриптованием. Статический пайплайн (мок) проходит; живой LLM-планировщик работает; whisper работает (после фикса сегментации); Resolve probe проходит.
 
 ## Отклонения
 
@@ -72,5 +132,5 @@ M0 acceptance «один прогон до PLAN_APPROVED на реальном �
 ## Следующие шаги
 
 1. M0 real-file acceptance: положить реальный mp4 в `MONTAZ`, прогнать пайплайн до `PLAN_APPROVED`, зафиксировать числа.
-2. Исправить `-ml 1` в `transcribe.py` (max segment length) и перепроверить whisper.
+2. ~~Исправить `-ml 1`~~ — сделано (commit 3d0a25c); whisper re-check в разделе «Живой E2E».
 3. M1: whisper.cpp + large-v3, probe, транскрипт, двухпроходная проверка, фильтр галлюцинаций, `suggest_corrections`.

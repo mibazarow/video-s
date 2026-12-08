@@ -57,6 +57,8 @@ class Pipeline:
         self.profile = profile or ContextProfile()
         self.answers = answers
         if storyboard_fn is None:
+            if llm is None:
+                raise PipelineError("LLM client required for storyboard")
             storyboard_fn = lambda segments, duration_s, fps: planner.storyboard(
                 segments, llm, duration_s, fps, source=self.source.name
             )
