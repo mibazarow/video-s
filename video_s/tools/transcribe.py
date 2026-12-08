@@ -1,4 +1,5 @@
 import json
+import os
 import shutil
 import subprocess
 import time
@@ -8,7 +9,8 @@ from video_s.gates import _parse_srt, gate4_transcript_sane
 
 FFMPEG = "/opt/homebrew/bin/ffmpeg"
 WHISPER = "/opt/homebrew/bin/whisper-cli"
-MODEL = "models/ggml-large-v3.bin"
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+MODEL = Path(os.environ.get("VIDEO_S_WHISPER_MODEL", PROJECT_ROOT / "models" / "ggml-large-v3.bin"))
 FFMPEG_TIMEOUT_S = 600
 WHISPER_TIMEOUT_S = 1800
 
@@ -46,7 +48,7 @@ def transcribe(source, work_dir, terms_path=None):
         logs / "ffmpeg-audio.log",
     )
 
-    argv = [WHISPER, "-m", MODEL, "-f", str(wav), "-l", "ru", "-bs", "5", "-ml", "1", "-of", str(transcript_dir / "source.raw"), "-osrt", "-ojf"]
+    argv = [WHISPER, "-m", str(MODEL), "-f", str(wav), "-l", "ru", "-bs", "5", "-ml", "1", "-of", str(transcript_dir / "source.raw"), "-osrt", "-ojf"]
     terms_path = Path(terms_path) if terms_path else None
     if terms_path and terms_path.exists():
         terms = " ".join(line.strip() for line in terms_path.read_text(encoding="utf-8").splitlines() if line.strip())
