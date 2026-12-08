@@ -1,0 +1,38 @@
+.DS_Store
+**/.DS_Store
+
+# Whisper model: ~2.9 GB, downloaded separately, never committed
+models/*.bin
+models/*.gguf
+
+# Harness runtime artifacts
+work/
+OUT/
+tests/tmp/
+*.log
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Tauri / Node (future UI)
+node_modules/
+target/
+dist/
+.vite/
+
+# Editors / OS
+.idea/
+.vscode/
+*.swp
+
+# Local secrets
+.env
+.env.*
+*.pem
+*.key
