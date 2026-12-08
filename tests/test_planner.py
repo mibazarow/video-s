@@ -1,0 +1,195 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+from video_s.gates import gate6_plan_approved, hash_file
+from video_s.planner import (
+    PlannerError,
+    extract_json,
+    plan_cuts,
+    storyboard,
+    write_plan_md,
+    write_storyboard_md,
+)
+
+
+def make_segments(n=20, step=6.0, dur=5.0):
+    return [
+        {"id": i + 1, "start": i * step, "end": i * step + dur, "text": f"segment {i + 1} text"}
+        for i in range(n)
+    ]
+
+
+class FakeLLM:
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.calls = []
+
+    def chat(self, messages, temperature=None, max_tokens=None):
+        self.calls.append(messages)
+        if not self.responses:
+            raise AssertionError("no more canned responses")
+        return SimpleNamespace(content=self.responses.pop(0))
+
+
+def storyboard_json(verdict="cut", quote_first="segment 1 text", quote_last="segment 20 text", reason="оффтоп"):
+    return json.dumps({"blocks": [{
+        "from_seg": 1,
+        "to_seg": 20,
+        "verdict": verdict,
+        "quote_first": quote_first,
+        "quote_last": quote_last,
+        "reason": reason,
+    }]})
+
+
+class TestExtractJson(unittest.TestCase):
+    def test_plain(self):
+        self.assertEqual(extract_json('{"a": 1}'), {"a": 1})
+
+    def test_fenced(self):
+        self.assertEqual(extract_json('```json\n{"a": 1}\n```'), {"a": 1})
+
+    def test_surrounding_text(self):
+        self.assertEqual(extract_json('вот ответ: {"a": 1} конец'), {"a": 1})
+
+    def test_garbage_raises(self):
+        with self.assertRaises(PlannerError):
+            extract_json("no json here")
+
+
+class TestStoryboard(unittest.TestCase):
+    def test_edge_blocks_forced_keep(self):
+        segments = make_segments()
+        llm = FakeLLM([storyboard_json(verdict="cut")])
+        sb = storyboard(segments, llm, duration_s=120.0, fps=30.0)
+        self.assertEqual(len(sb["blocks"]), 1)
+        self.assertEqual(sb["blocks"][0]["verdict"], "keep")
+        self.assertTrue(sb["blocks"][0]["forced_keep_edges"])
+        self.assertEqual(sb["forced_edge_blocks"], 1)
+
+    def test_invalid_verdict_retries_once_then_raises(self):
+        segments = make_segments()
+        llm = FakeLLM([storyboard_json(verdict="bogus"), storyboard_json(verdict="bogus")])
+        with self.assertRaises(PlannerError):
+            storyboard(segments, llm, duration_s=120.0, fps=30.0)
+        self.assertEqual(len(llm.calls), 2)
+
+    def test_quote_mismatch_raises(self):
+        segments = make_segments()
+        llm = FakeLLM([storyboard_json(quote_first="nonexistent"), storyboard_json(quote_first="nonexistent")])
+        with self.assertRaises(PlannerError):
+            storyboard(segments, llm, duration_s=120.0, fps=30.0)
+        self.assertEqual(len(llm.calls), 2)
+
+    def test_gap_in_blocks_raises(self):
+        segments = make_segments()
+        bad = json.dumps({"blocks": [
+            {"from_seg": 1, "to_seg": 10, "verdict": "keep", "quote_first": "segment 1 text", "quote_last": "segment 10 text", "reason": "ok"},
+            {"from_seg": 12, "to_seg": 20, "verdict": "keep", "quote_first": "segment 12 text", "quote_last": "segment 20 text", "reason": "ok"},
+        ]})
+        llm = FakeLLM([bad, bad])
+        with self.assertRaises(PlannerError):
+            storyboard(segments, llm, duration_s=120.0, fps=30.0)
+
+
+class TestWriteStoryboardMd(unittest.TestCase):
+    def test_writes_non_empty_with_counts(self):
+        segments = make_segments()
+        llm = FakeLLM([storyboard_json(verdict="cut")])
+        sb = storyboard(segments, llm, duration_s=120.0, fps=30.0, source="test.mp4")
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "storyboard.md"
+            write_storyboard_md(sb, path)
+            text = path.read_text(encoding="utf-8")
+            self.assertTrue(text.strip())
+            self.assertIn("keep: 1", text)
+            self.assertIn("cut: 0", text)
+            self.assertIn("ask: 0", text)
+            self.assertIn("test.mp4", text)
+            self.assertIn("120.0s", text)
+
+
+def plan_json(cuts):
+    return json.dumps({"cuts": cuts})
+
+
+def valid_cut():
+    return {"from_frame": 900, "to_frame": 1200, "quote_first": "segment 6 text", "quote_last": "segment 7 text", "reason": "оффтоп"}
+
+
+class TestPlanCuts(unittest.TestCase):
+    def test_valid_cuts_pass(self):
+        segments = make_segments()
+        llm = FakeLLM([plan_json([valid_cut()])])
+        plan = plan_cuts(segments, duration_s=120.0, fps=30.0, llm=llm)
+        self.assertEqual(plan["cut_count"], 1)
+        self.assertAlmostEqual(plan["removed_s"], 10.0, places=5)
+        self.assertEqual(plan["cuts"][0]["from_frame"], 900)
+
+    def test_cut_intersecting_first_30s_rejected(self):
+        segments = make_segments()
+        bad = valid_cut()
+        bad["from_frame"] = 0
+        bad["to_frame"] = 900
+        llm = FakeLLM([plan_json([bad]), plan_json([bad])])
+        with self.assertRaises(PlannerError):
+            plan_cuts(segments, duration_s=120.0, fps=30.0, llm=llm)
+        self.assertEqual(len(llm.calls), 2)
+
+    def test_overlapping_cuts_rejected(self):
+        segments = make_segments()
+        c1 = valid_cut()
+        c2 = valid_cut()
+        c2["from_frame"] = 1100
+        c2["to_frame"] = 1400
+        c2["quote_first"] = "segment 7 text"
+        c2["quote_last"] = "segment 8 text"
+        llm = FakeLLM([plan_json([c1, c2]), plan_json([c1, c2])])
+        with self.assertRaises(PlannerError):
+            plan_cuts(segments, duration_s=120.0, fps=30.0, llm=llm)
+
+    def test_quote_mismatch_rejected(self):
+        segments = make_segments()
+        bad = valid_cut()
+        bad["quote_first"] = "nonexistent"
+        llm = FakeLLM([plan_json([bad]), plan_json([bad])])
+        with self.assertRaises(PlannerError):
+            plan_cuts(segments, duration_s=120.0, fps=30.0, llm=llm)
+
+    def test_zero_length_rejected(self):
+        segments = make_segments()
+        bad = valid_cut()
+        bad["to_frame"] = bad["from_frame"]
+        llm = FakeLLM([plan_json([bad]), plan_json([bad])])
+        with self.assertRaises(PlannerError):
+            plan_cuts(segments, duration_s=120.0, fps=30.0, llm=llm)
+
+    def test_retry_once_then_error(self):
+        segments = make_segments()
+        llm = FakeLLM(["not json", "not json"])
+        with self.assertRaises(PlannerError):
+            plan_cuts(segments, duration_s=120.0, fps=30.0, llm=llm)
+        self.assertEqual(len(llm.calls), 2)
+
+
+class TestWritePlanMd(unittest.TestCase):
+    def test_gate6_passes_with_hash(self):
+        segments = make_segments()
+        llm = FakeLLM([plan_json([valid_cut()])])
+        plan = plan_cuts(segments, duration_s=120.0, fps=30.0, llm=llm)
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "plan.md"
+            write_plan_md(plan, "test.mp4", 120.0, 30.0, path)
+            text = path.read_text(encoding="utf-8")
+            self.assertIn("quote_first=", text)
+            self.assertIn("quote_last=", text)
+            self.assertIn("00:00:30.000", text)
+            r = gate6_plan_approved(path, hash_file(path))
+            self.assertTrue(r.ok, r.reason)
+
+
+if __name__ == "__main__":
+    unittest.main()

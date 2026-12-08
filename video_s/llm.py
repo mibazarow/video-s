@@ -1,0 +1,153 @@
+import json
+import os
+import time
+import urllib.error
+import urllib.request
+from dataclasses import dataclass, field
+
+DEFAULT_BASE = "http://192.168.1.122:8080/v1"
+DEFAULT_MODEL = "Inkling-2-Mini"
+
+
+class LLMError(Exception):
+    pass
+
+
+@dataclass
+class LLMConfig:
+    base_url: str
+    model: str
+    timeout_s: float = 180
+    max_tokens: int = 8192
+    temperature: float = 0.2
+    chat_template_kwargs: dict | None = None
+
+
+@dataclass
+class LLMResponse:
+    content: str
+    model: str
+    prompt_tokens: int
+    completion_tokens: int
+    latency_s: float
+    raw_usage: dict = field(default_factory=dict)
+
+
+def _default_transport(url, payload, timeout):
+    data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=data,
+        method="POST",
+        headers={"Content-Type": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status, json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        try:
+            body = json.loads(e.read().decode("utf-8"))
+        except Exception:
+            body = {}
+        return e.code, body
+
+
+def _default_get(url, timeout):
+    req = urllib.request.Request(url, method="GET")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.status, json.loads(resp.read().decode("utf-8"))
+
+
+def _body_tail(body, limit=300):
+    try:
+        text = json.dumps(body, ensure_ascii=False)
+    except Exception:
+        text = str(body)
+    return text[-limit:]
+
+
+class LLMClient:
+    def __init__(self, config, transport=None):
+        self.config = config
+        self._transport = transport or _default_transport
+
+    def chat(self, messages, temperature=None, max_tokens=None):
+        url = self.config.base_url.rstrip("/") + "/chat/completions"
+        payload = {
+            "model": self.config.model,
+            "messages": messages,
+            "temperature": self.config.temperature if temperature is None else temperature,
+            "max_tokens": self.config.max_tokens if max_tokens is None else max_tokens,
+        }
+        if self.config.chat_template_kwargs:
+            payload["chat_template_kwargs"] = self.config.chat_template_kwargs
+
+        last_err = None
+        for attempt in range(2):
+            started = time.time()
+            try:
+                status, body = self._transport(url, payload, self.config.timeout_s)
+            except Exception as e:
+                last_err = f"{type(e).__name__}: {e}"
+                continue
+            latency = time.time() - started
+            if status >= 500:
+                last_err = f"HTTP {status}: {_body_tail(body)}"
+                continue
+            if status >= 400:
+                raise LLMError(f"HTTP {status}: {_body_tail(body)}")
+            try:
+                choices = body.get("choices") or []
+                content = choices[0].get("message", {}).get("content") if choices else None
+            except Exception:
+                content = None
+            if not content or not str(content).strip():
+                raise LLMError(f"empty content: {_body_tail(body)}")
+            usage = body.get("usage") or {}
+            return LLMResponse(
+                content=str(content),
+                model=str(body.get("model") or self.config.model),
+                prompt_tokens=int(usage.get("prompt_tokens") or 0),
+                completion_tokens=int(usage.get("completion_tokens") or 0),
+                latency_s=latency,
+                raw_usage=dict(usage),
+            )
+        raise LLMError(last_err or "LLM call failed")
+
+    def list_models(self):
+        url = self.config.base_url.rstrip("/") + "/models"
+        try:
+            status, body = _default_get(url, 15)
+        except Exception as e:
+            raise LLMError(f"{type(e).__name__}: {e}")
+        if status >= 400:
+            raise LLMError(f"HTTP {status}: {_body_tail(body)}")
+        data = body.get("data") if isinstance(body, dict) else None
+        if not isinstance(data, list):
+            data = body.get("models") if isinstance(body, dict) else None
+        if not isinstance(data, list):
+            raise LLMError(f"unexpected /models body: {_body_tail(body)}")
+        return data
+
+
+def default_model(base_url=None):
+    env = os.environ.get("VIDEO_S_LLM_MODEL")
+    if env:
+        return env
+    base = base_url or os.environ.get("VIDEO_S_LLM_BASE", DEFAULT_BASE)
+    client = LLMClient(LLMConfig(base_url=base, model=DEFAULT_MODEL))
+    try:
+        models = client.list_models()
+    except Exception:
+        return DEFAULT_MODEL
+    for m in models:
+        if not isinstance(m, dict):
+            continue
+        if m.get("loaded") is True or m.get("state") == "loaded":
+            return m.get("id") or DEFAULT_MODEL
+        status = m.get("status")
+        if isinstance(status, dict) and status.get("value") == "loaded":
+            return m.get("id") or DEFAULT_MODEL
+    if models and isinstance(models[0], dict):
+        return models[0].get("id") or DEFAULT_MODEL
+    return DEFAULT_MODEL
