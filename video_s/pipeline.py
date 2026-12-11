@@ -63,10 +63,14 @@ class Pipeline:
         if storyboard_fn is None:
             if llm is None:
                 raise PipelineError("LLM client required for storyboard")
-            storyboard_fn = lambda segments, duration_s, fps: planner.storyboard(
-                segments, llm, duration_s, fps, source=self.source.name,
-                vision_sensor=self.vision_sensor,
-            )
+
+            def storyboard_fn(segments, duration_s, fps):
+                map_data = planner.content_map(segments, llm)
+                return planner.storyboard(
+                    segments, llm, duration_s, fps, source=self.source.name,
+                    vision_sensor=self.vision_sensor,
+                    map_data=map_data, resolve_ambiguities=True,
+                )
         if plan_fn is None:
             plan_fn = lambda storyboard, segments, duration_s, fps: planner.plan_from_storyboard(
                 storyboard, segments, duration_s, fps

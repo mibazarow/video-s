@@ -47,6 +47,19 @@ class TestGate1(unittest.TestCase):
             r = gate1_one_source(d)
             self.assertFalse(r.ok)
 
+    def test_ds_store_is_ignored(self):
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            (d / "15.mp4").write_bytes(b"x")
+            out = d / "OUT"
+            out.mkdir()
+            (out / ".DS_Store").write_bytes(b"x")
+            work = d / "work"
+            work.mkdir()
+            (work / ".DS_Store").write_bytes(b"x")
+            r = gate1_one_source(d)
+            self.assertTrue(r.ok)
+
     def test_out_not_clean_fails(self):
         with tempfile.TemporaryDirectory() as td:
             d = Path(td)

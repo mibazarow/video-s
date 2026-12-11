@@ -31,11 +31,14 @@ def gate1_one_source(task_dir):
     work = task_dir / "work"
     if work.exists():
         for d in work.iterdir():
+            if d.name.startswith("."):
+                continue
             if d.is_dir() and d.name != name:
                 return GateResult(1, False, f"leftover work/{d.name} from a different source", {"work_dir": d.name})
     out = task_dir / "OUT"
-    if out.exists() and any(out.iterdir()):
-        return GateResult(1, False, "OUT not clean", {"out_files": len(list(out.iterdir()))})
+    visible = [p for p in out.iterdir() if not p.name.startswith(".")] if out.exists() else []
+    if visible:
+        return GateResult(1, False, "OUT not clean", {"out_files": len(visible)})
     return GateResult(1, True, "ok", {"mp4": mp4s[0].name})
 
 

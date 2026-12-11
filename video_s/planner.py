@@ -97,13 +97,128 @@ def _validate_storyboard_block(data, segments, first_id, last_id):
     return [b for _, _, b in intervals]
 
 
-def storyboard(segments, llm, duration_s, fps=None, source=None, vision_sensor=None):
+def _context_text(map_data, max_chars=2500):
+    chapters = (map_data or {}).get("chapters") or []
+    if not chapters:
+        return ""
+    lines = ["Карта содержания всего видео:"]
+    for c in chapters:
+        points = c.get("key_points") or []
+        tail = f" Ключевое: {', '.join(points)}." if points else ""
+        lines.append(f"- [{c['from_seg']}-{c['to_seg']}] {c['title']}: {c['summary']}{tail}")
+    return "\n".join(lines)[:max_chars]
+
+
+def _validate_chapters(data, chunk, first_id, last_id):
+    chapters = data.get("chapters")
+    if not isinstance(chapters, list) or not chapters:
+        raise PlannerError("chapters must be a non-empty list")
+    expected = first_id
+    out = []
+    for c in chapters:
+        if not isinstance(c, dict):
+            raise PlannerError("chapter must be an object")
+        try:
+            from_seg = int(c["from_seg"])
+            to_seg = int(c["to_seg"])
+        except (KeyError, TypeError, ValueError):
+            raise PlannerError("chapter has bad segment range")
+        if from_seg != expected:
+            raise PlannerError(f"chapter must start at {expected}, got {from_seg}")
+        if to_seg < from_seg or to_seg > last_id:
+            raise PlannerError(f"bad chapter range {from_seg}-{to_seg}")
+        title = str(c.get("title", "")).strip()
+        summary = str(c.get("summary", "")).strip()
+        if not title or not summary:
+            raise PlannerError("chapter title/summary is empty")
+        points = c.get("key_points")
+        if not isinstance(points, list):
+            points = []
+        points = [str(p).strip() for p in points if str(p).strip()][:4]
+        out.append({"from_seg": from_seg, "to_seg": to_seg, "title": title,
+                    "summary": summary, "key_points": points})
+        expected = to_seg + 1
+    if expected != last_id + 1:
+        raise PlannerError(f"chapters end at {expected - 1}, need {last_id}")
+    return out
+
+
+def content_map(segments, llm):
+    """Build a compact chapter map from transcript blocks. Empty on failure."""
+    if not segments or llm is None:
+        return {"chapters": []}
+    system = _load_prompt("content_map.md")
+    chapters = []
+    n = len(segments)
+    for start in range(0, n, 60):
+        chunk = segments[start:start + 60]
+        lines = [f"[{s['id']}] {float(s['start']):.1f}-{float(s['end']):.1f} {s['text']}" for s in chunk]
+        user = "\n".join(lines)
+        last_err = None
+        for _ in range(2):
+            try:
+                resp = llm.chat([
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": user},
+                ])
+                chapters.extend(_validate_chapters(extract_json(resp.content), chunk,
+                                                  chunk[0]["id"], chunk[-1]["id"]))
+                last_err = None
+                break
+            except Exception as e:
+                last_err = f"{type(e).__name__}: {e}"
+        if last_err is not None:
+            return {"chapters": [], "error": f"content map failed at {chunk[0]['id']}: {last_err}"}
+    return {"chapters": chapters}
+
+
+def resolve_asks(blocks, segments, llm, map_data):
+    """Resolve ask blocks with whole-video context. Failure keeps the block."""
+    system = _load_prompt("resolve_ask.md")
+    context = _context_text(map_data)
+    seg_by_id = {s["id"]: s for s in segments}
+    for b in blocks:
+        if b.get("verdict") != "ask":
+            continue
+        lines = []
+        for sid in range(b["from_seg"], b["to_seg"] + 1):
+            s = seg_by_id.get(sid)
+            if s:
+                lines.append(f"[{sid}] {float(s['start']):.1f}-{float(s['end']):.1f} {s['text']}")
+        user = (context + "\n\n" if context else "") + "Спорный блок:\n" + "\n".join(lines)
+        resolved = None
+        for _ in range(2):
+            try:
+                resp = llm.chat([
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": user},
+                ])
+                data = extract_json(resp.content)
+                verdict = data.get("verdict")
+                reason = str(data.get("reason", "")).strip()
+                if verdict in ("keep", "cut") and reason:
+                    resolved = (verdict, reason)
+                    break
+            except Exception:
+                continue
+        if resolved:
+            b["verdict"], b["reason"] = resolved[0], f"ask→{resolved[0]}: {resolved[1]}"
+            b["ask_resolved"] = True
+        else:
+            b["ask_resolved"] = False
+    return blocks
+
+
+def storyboard(segments, llm, duration_s, fps=None, source=None, vision_sensor=None,
+               map_data=None, resolve_ambiguities=False):
     if not segments:
         raise PlannerError("no segments")
     duration_s = float(duration_s)
     system = _load_prompt("storyboard_blocks.md")
+    context = _context_text(map_data)
     blocks = []
     forced_edge_blocks = 0
+    fallback_blocks = 0
     n = len(segments)
     for start_idx in range(0, n, MAX_BLOCK_SEGMENTS):
         chunk = segments[start_idx:start_idx + MAX_BLOCK_SEGMENTS]
@@ -112,7 +227,7 @@ def storyboard(segments, llm, duration_s, fps=None, source=None, vision_sensor=N
         lines = []
         for s in chunk:
             lines.append(f"[{s['id']}] {float(s['start']):.1f}-{float(s['end']):.1f} {s['text']}")
-        user = "\n".join(lines)
+        user = (context + "\n\nТекущий блок:\n" + "\n".join(lines)) if context else "\n".join(lines)
         last_err = None
         parsed = None
         for attempt in range(2):
@@ -131,7 +246,12 @@ def storyboard(segments, llm, duration_s, fps=None, source=None, vision_sensor=N
                 last_err = f"{type(e).__name__}: {e}"
                 continue
         if parsed is None:
-            raise PlannerError(f"storyboard block {first_id}-{last_id} failed: {last_err}")
+            parsed = [{
+                "from_seg": first_id, "to_seg": last_id, "verdict": "keep",
+                "quote_first": chunk[0]["text"], "quote_last": chunk[-1]["text"],
+                "reason": f"fallback keep: {last_err}",
+            }]
+            fallback_blocks += 1
         for b in parsed:
             b_start, b_end = _block_time(chunk, b["from_seg"], b["to_seg"])
             b["start"] = b_start
@@ -143,6 +263,8 @@ def storyboard(segments, llm, duration_s, fps=None, source=None, vision_sensor=N
                 forced_edge_blocks += 1
             else:
                 b["forced_keep_edges"] = False
+            if b.get("reason", "").startswith("fallback keep"):
+                b["fallback_keep"] = True
             blocks.append(b)
     vision_summary = {"enabled": False, "frames": 0, "silent": True, "errors": []}
     seg_map = {}
@@ -161,12 +283,16 @@ def storyboard(segments, llm, duration_s, fps=None, source=None, vision_sensor=N
             if v is not None:
                 visual.append({"seg": sid, **v})
         b["visual"] = visual
+    if resolve_ambiguities and map_data:
+        resolve_asks(blocks, segments, llm, map_data)
     return {
         "source": source,
         "duration_s": duration_s,
         "blocks": blocks,
         "forced_edge_blocks": forced_edge_blocks,
+        "fallback_blocks": fallback_blocks,
         "vision": vision_summary,
+        "content_map": map_data or {"chapters": []},
     }
 
 
@@ -180,6 +306,7 @@ def write_storyboard_md(storyboard, path):
     source = storyboard.get("source") or "unknown"
     duration = storyboard.get("duration_s")
     duration_s = f"{float(duration):.1f}s" if duration is not None else "unknown"
+    chapters = (storyboard.get("content_map") or {}).get("chapters") or []
     lines = [
         "# Раскадровка",
         "",
@@ -188,11 +315,18 @@ def write_storyboard_md(storyboard, path):
         f"- blocks: {len(blocks)}",
         f"- keep: {keep}  cut: {cut}  ask: {ask}",
         f"- forced_edge_blocks: {storyboard.get('forced_edge_blocks', 0)}",
+        f"- fallback_blocks: {storyboard.get('fallback_blocks', 0)}",
         f"- vision: {'on' if storyboard.get('vision', {}).get('enabled') else 'off'}"
         f" frames={storyboard.get('vision', {}).get('frames', 0)}"
         f" silent={storyboard.get('vision', {}).get('silent', True)}",
+        f"- content_map: {len(chapters)} chapters",
         "",
     ]
+    if chapters:
+        lines.append("## Карта содержания")
+        for c in chapters:
+            lines.append(f"- [{c['from_seg']}-{c['to_seg']}] {c['title']}: {c['summary']}")
+        lines.append("")
     for b in blocks:
         lines.append(
             f"- [{b['from_seg']}-{b['to_seg']}] {float(b['start']):.1f}–{float(b['end']):.1f} | {b['verdict']} | «{b['quote_first']}» … «{b['quote_last']}» | {b['reason']}"

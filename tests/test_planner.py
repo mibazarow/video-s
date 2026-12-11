@@ -7,9 +7,11 @@ from types import SimpleNamespace
 from video_s.gates import gate6_plan_approved, hash_file
 from video_s.planner import (
     PlannerError,
+    content_map,
     extract_json,
     plan_cuts,
     plan_from_storyboard,
+    resolve_asks,
     storyboard,
     write_plan_md,
     write_storyboard_md,
@@ -71,29 +73,33 @@ class TestStoryboard(unittest.TestCase):
         self.assertTrue(sb["blocks"][0]["forced_keep_edges"])
         self.assertEqual(sb["forced_edge_blocks"], 1)
 
-    def test_invalid_verdict_retries_once_then_raises(self):
+    def test_invalid_verdict_falls_back_to_keep(self):
         segments = make_segments()
         llm = FakeLLM([storyboard_json(verdict="bogus"), storyboard_json(verdict="bogus")])
-        with self.assertRaises(PlannerError):
-            storyboard(segments, llm, duration_s=120.0, fps=30.0)
+        sb = storyboard(segments, llm, duration_s=120.0, fps=30.0)
         self.assertEqual(len(llm.calls), 2)
+        self.assertEqual(sb["blocks"][0]["verdict"], "keep")
+        self.assertTrue(sb["blocks"][0].get("fallback_keep"))
+        self.assertEqual(sb["fallback_blocks"], 1)
 
-    def test_quote_mismatch_raises(self):
+    def test_quote_mismatch_falls_back_to_keep(self):
         segments = make_segments()
         llm = FakeLLM([storyboard_json(quote_first="nonexistent"), storyboard_json(quote_first="nonexistent")])
-        with self.assertRaises(PlannerError):
-            storyboard(segments, llm, duration_s=120.0, fps=30.0)
+        sb = storyboard(segments, llm, duration_s=120.0, fps=30.0)
         self.assertEqual(len(llm.calls), 2)
+        self.assertEqual(sb["blocks"][0]["verdict"], "keep")
+        self.assertTrue(sb["blocks"][0].get("fallback_keep"))
 
-    def test_gap_in_blocks_raises(self):
+    def test_gap_falls_back_to_keep(self):
         segments = make_segments()
         bad = json.dumps({"blocks": [
             {"from_seg": 1, "to_seg": 10, "verdict": "keep", "quote_first": "segment 1 text", "quote_last": "segment 10 text", "reason": "ok"},
             {"from_seg": 12, "to_seg": 20, "verdict": "keep", "quote_first": "segment 12 text", "quote_last": "segment 20 text", "reason": "ok"},
         ]})
         llm = FakeLLM([bad, bad])
-        with self.assertRaises(PlannerError):
-            storyboard(segments, llm, duration_s=120.0, fps=30.0)
+        sb = storyboard(segments, llm, duration_s=120.0, fps=30.0)
+        self.assertEqual(sb["blocks"][0]["verdict"], "keep")
+        self.assertTrue(sb["blocks"][0].get("fallback_keep"))
 
 
 class TestWriteStoryboardMd(unittest.TestCase):
@@ -292,3 +298,45 @@ class TestWritePlanMd(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestContentMap(unittest.TestCase):
+    def test_valid_map(self):
+        segments = make_segments(20)
+        payload = json.dumps({"chapters": [{
+            "from_seg": 1, "to_seg": 20, "title": "Настройка",
+            "summary": "Провайдер и модель", "key_points": ["API", "контекст"],
+        }]})
+        cm = content_map(segments, FakeLLM([payload]))
+        self.assertEqual(len(cm["chapters"]), 1)
+        self.assertEqual(cm["chapters"][0]["title"], "Настройка")
+
+    def test_invalid_map_is_empty_after_retry(self):
+        segments = make_segments(20)
+        cm = content_map(segments, FakeLLM(["no", "still no"]))
+        self.assertEqual(cm["chapters"], [])
+        self.assertIn("error", cm)
+
+    def test_resolve_ask_to_cut(self):
+        segments = make_segments(20)
+        blocks = [{"from_seg": 1, "to_seg": 20, "verdict": "ask", "reason": "?"}]
+        llm = FakeLLM([json.dumps({"verdict": "cut", "reason": "дубль"})])
+        out = resolve_asks(blocks, segments, llm, {"chapters": []})
+        self.assertEqual(out[0]["verdict"], "cut")
+        self.assertTrue(out[0]["ask_resolved"])
+
+    def test_storyboard_md_shows_map(self):
+        sb = {
+            "source": "x", "duration_s": 120, "blocks": [],
+            "forced_edge_blocks": 0, "vision": {"enabled": False},
+            "content_map": {"chapters": [{
+                "from_seg": 1, "to_seg": 20, "title": "Настройка",
+                "summary": "Провайдер", "key_points": [],
+            }]},
+        }
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "s.md"
+            write_storyboard_md(sb, path)
+            text = path.read_text(encoding="utf-8")
+        self.assertIn("## Карта содержания", text)
+        self.assertIn("Настройка", text)
