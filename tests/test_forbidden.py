@@ -69,6 +69,12 @@ class TestForbidden(unittest.TestCase):
         size = prompt.stat().st_size
         self.assertLessEqual(size, 4096, f"system prompt too large: {size} bytes")
 
+    def test_vision_prompt_size(self):
+        prompt = ROOT / "prompts" / "vision_check.md"
+        self.assertTrue(prompt.exists(), "prompts/vision_check.md missing")
+        size = prompt.stat().st_size
+        self.assertLessEqual(size, 1500, f"vision prompt too large: {size} bytes")
+
     def test_skills_size(self):
         skills = sorted((ROOT / "skills").glob("*.md"))
         self.assertTrue(skills, "no skills found")

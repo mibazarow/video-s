@@ -96,7 +96,7 @@ def _validate_storyboard_block(data, segments, first_id, last_id):
     return [b for _, _, b in intervals]
 
 
-def storyboard(segments, llm, duration_s, fps=None, source=None):
+def storyboard(segments, llm, duration_s, fps=None, source=None, vision_sensor=None):
     if not segments:
         raise PlannerError("no segments")
     duration_s = float(duration_s)
@@ -143,11 +143,29 @@ def storyboard(segments, llm, duration_s, fps=None, source=None):
             else:
                 b["forced_keep_edges"] = False
             blocks.append(b)
+    vision_summary = {"enabled": False, "frames": 0, "silent": True, "errors": []}
+    seg_map = {}
+    if vision_sensor is not None:
+        try:
+            vision_result = vision_sensor.describe_segments(segments, duration_s)
+        except Exception as e:
+            vision_result = {"enabled": True, "segments": {}, "frames": 0, "silent": True,
+                             "errors": [f"{type(e).__name__}: {e}"]}
+        vision_summary = {k: v for k, v in vision_result.items() if k != "segments"}
+        seg_map = vision_result.get("segments") or {}
+    for b in blocks:
+        visual = []
+        for sid in range(b["from_seg"], b["to_seg"] + 1):
+            v = seg_map.get(sid)
+            if v is not None:
+                visual.append({"seg": sid, **v})
+        b["visual"] = visual
     return {
         "source": source,
         "duration_s": duration_s,
         "blocks": blocks,
         "forced_edge_blocks": forced_edge_blocks,
+        "vision": vision_summary,
     }
 
 
@@ -169,12 +187,19 @@ def write_storyboard_md(storyboard, path):
         f"- blocks: {len(blocks)}",
         f"- keep: {keep}  cut: {cut}  ask: {ask}",
         f"- forced_edge_blocks: {storyboard.get('forced_edge_blocks', 0)}",
+        f"- vision: {'on' if storyboard.get('vision', {}).get('enabled') else 'off'}"
+        f" frames={storyboard.get('vision', {}).get('frames', 0)}"
+        f" silent={storyboard.get('vision', {}).get('silent', True)}",
         "",
     ]
     for b in blocks:
         lines.append(
             f"- [{b['from_seg']}-{b['to_seg']}] {float(b['start']):.1f}–{float(b['end']):.1f} | {b['verdict']} | «{b['quote_first']}» … «{b['quote_last']}» | {b['reason']}"
         )
+        for v in b.get("visual", []):
+            lines.append(
+                f"  visual seg {v['seg']}: {v['kind']}/{v['quality']} — {v['note']} (по кадру, а не по речи)"
+            )
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return path
 
@@ -247,6 +272,7 @@ def plan_from_storyboard(storyboard, segments, duration_s, fps):
     duration_s = float(duration_s)
     fps = float(fps)
     seg_by_id = {s["id"]: s for s in segments}
+    # visual fields are deliberately ignored: the sensor must never move cut ranges
     # "ask" blocks are treated as keep in M0 (the human approved the storyboard)
     cut_blocks = []
     for b in blocks:

@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from video_s.tools import TOOLS
+from video_s.tools import TOOLS, VISION_TOOLS
 from video_s.tools.transcript_io import read_transcript
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -25,8 +25,11 @@ def make_source_json(work_dir, n=50):
 
 
 class TestRegistry(unittest.TestCase):
-    def test_registry_exact(self):
+    def test_core_registry_exact(self):
         self.assertEqual(set(TOOLS), {"probe_source", "transcribe", "read_transcript"})
+
+    def test_vision_registry_exact(self):
+        self.assertEqual(set(VISION_TOOLS), {"grab_frames", "vision_check"})
 
 
 class TestReadTranscript(unittest.TestCase):

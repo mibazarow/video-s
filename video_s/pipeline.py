@@ -18,6 +18,7 @@ from video_s.resolve_api import probe_resolve
 from video_s.state import JobState
 from video_s.tools.probe import probe_source
 from video_s.tools.transcribe import transcribe
+from video_s.vision import VisionSensor
 
 
 class PipelineError(Exception):
@@ -47,7 +48,7 @@ def _parse_project_fps(reason):
 class Pipeline:
     def __init__(self, root, source, work_dir, resolve_probe=probe_resolve,
                  transcribe_fn=transcribe, storyboard_fn=None, plan_fn=None,
-                 llm=None, profile=None, answers=None):
+                 llm=None, profile=None, answers=None, vision_sensor=None):
         self.root = Path(root)
         self.source = Path(source)
         self.work_dir = Path(work_dir)
@@ -56,11 +57,15 @@ class Pipeline:
         self.llm = llm
         self.profile = profile or ContextProfile()
         self.answers = answers
+        self.vision_sensor = vision_sensor
+        if self.vision_sensor is None and llm is not None and getattr(llm.config, "vision", False):
+            self.vision_sensor = VisionSensor(self.source, self.work_dir, llm)
         if storyboard_fn is None:
             if llm is None:
                 raise PipelineError("LLM client required for storyboard")
             storyboard_fn = lambda segments, duration_s, fps: planner.storyboard(
-                segments, llm, duration_s, fps, source=self.source.name
+                segments, llm, duration_s, fps, source=self.source.name,
+                vision_sensor=self.vision_sensor,
             )
         if plan_fn is None:
             plan_fn = lambda storyboard, segments, duration_s, fps: planner.plan_from_storyboard(
@@ -219,6 +224,15 @@ class Pipeline:
             duration_s = self._duration()
             fps = self._fps()
             storyboard = self.storyboard_fn(segments, duration_s, fps)
+            vision = storyboard.get("vision") if isinstance(storyboard, dict) else None
+            if isinstance(vision, dict):
+                self.journal.append(
+                    "tool", tool="vision",
+                    enabled=vision.get("enabled"),
+                    frames=vision.get("frames"),
+                    silent=vision.get("silent"),
+                    errors=vision.get("errors", []),
+                )
             storyboard_json.parent.mkdir(parents=True, exist_ok=True)
             storyboard_json.write_text(json.dumps(storyboard, ensure_ascii=False, indent=2), encoding="utf-8")
             planner.write_storyboard_md(storyboard, storyboard_md)

@@ -6,7 +6,8 @@ import urllib.request
 from dataclasses import dataclass, field
 
 DEFAULT_BASE = "http://192.168.1.122:8080/v1"
-DEFAULT_MODEL = "Inkling-2-Mini"
+DEFAULT_MODEL = "Qwen4-35B-A3B"
+QWEN4_CHAT_TEMPLATE_KWARGS = {"enable_thinking": False, "reasoning_effort": "off"}
 
 
 class LLMError(Exception):
@@ -20,6 +21,7 @@ class LLMConfig:
     timeout_s: float = 180
     max_tokens: int = 8192
     temperature: float = 0.2
+    vision: bool = False
     chat_template_kwargs: dict | None = None
 
 
@@ -131,6 +133,7 @@ class LLMClient:
 
 
 def default_model(base_url=None):
+    """Local Qwen4 only. Never falls back to a non-Qwen model."""
     env = os.environ.get("VIDEO_S_LLM_MODEL")
     if env:
         return env
@@ -140,14 +143,35 @@ def default_model(base_url=None):
         models = client.list_models()
     except Exception:
         return DEFAULT_MODEL
+    ids = [m.get("id") for m in models if isinstance(m, dict) and m.get("id")]
+    if DEFAULT_MODEL in ids:
+        return DEFAULT_MODEL
     for m in models:
         if not isinstance(m, dict):
             continue
-        if m.get("loaded") is True or m.get("state") == "loaded":
-            return m.get("id") or DEFAULT_MODEL
+        mid = m.get("id") or ""
+        if "qwen4" not in mid.lower():
+            continue
         status = m.get("status")
-        if isinstance(status, dict) and status.get("value") == "loaded":
-            return m.get("id") or DEFAULT_MODEL
-    if models and isinstance(models[0], dict):
-        return models[0].get("id") or DEFAULT_MODEL
+        loaded = m.get("loaded") is True or m.get("state") == "loaded" or (
+            isinstance(status, dict) and status.get("value") == "loaded"
+        )
+        if loaded:
+            return mid
+    for mid in ids:
+        if "qwen4" in mid.lower():
+            return mid
     return DEFAULT_MODEL
+
+
+def qwen4_config(base_url=None, model=None, vision=True):
+    base = base_url or os.environ.get("VIDEO_S_LLM_BASE", DEFAULT_BASE)
+    vision_env = os.environ.get("VIDEO_S_VISION")
+    if vision_env is not None:
+        vision = vision_env.strip() not in ("0", "false", "no", "off")
+    return LLMConfig(
+        base_url=base,
+        model=model or default_model(base),
+        vision=vision,
+        chat_template_kwargs=dict(QWEN4_CHAT_TEMPLATE_KWARGS),
+    )

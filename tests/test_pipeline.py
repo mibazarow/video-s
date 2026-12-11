@@ -384,6 +384,41 @@ class TestPipeline(unittest.TestCase):
         with self.assertRaises(SystemExit):
             main([str(self.source), "--yes"])
 
+    def test_vision_on_off_plan_identical(self):
+        outcomes = []
+        for vision in (False, True):
+            with tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                source = root / "sample.mp4"
+                make_dummy_mp4(source, duration=120, size="320x180")
+                work = root / "work" / "sample"
+
+                def sb(segments, duration_s, fps, vision=vision):
+                    board = fake_storyboard(segments, duration_s, fps)
+                    if vision:
+                        board["blocks"][1]["visual"] = [
+                            {"seg": 19, "t": 60.0, "kind": "screen", "quality": "ok", "note": "слайд"}
+                        ]
+                    board["vision"] = {
+                        "enabled": vision,
+                        "frames": 1 if vision else 0,
+                        "silent": False,
+                        "errors": [],
+                    }
+                    return board
+
+                pipeline = Pipeline(
+                    root, source, work,
+                    resolve_probe=fake_resolve,
+                    transcribe_fn=fake_transcribe,
+                    storyboard_fn=sb,
+                    answers=scripted_answers(["да", "да", "да"]),
+                )
+                result = pipeline.run()
+                outcomes.append((Path(result["plan"]).read_bytes(), result["plan_sha256"]))
+        self.assertEqual(outcomes[0][0], outcomes[1][0])
+        self.assertEqual(outcomes[0][1], outcomes[1][1])
+
 
 if __name__ == "__main__":
     unittest.main()

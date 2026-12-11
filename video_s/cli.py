@@ -3,7 +3,7 @@ import os
 import sys
 from pathlib import Path
 
-from video_s.llm import LLMClient, LLMConfig, default_model, DEFAULT_BASE
+from video_s.llm import LLMClient, default_model, DEFAULT_BASE, qwen4_config
 from video_s.pipeline import Pipeline, PipelineError, PipelineAborted
 
 DEFAULT_ROOT = "/Users/mb/Movies/MONTAZ"
@@ -53,7 +53,9 @@ def main(argv=None):
             print("продолжаю с этапа ?")
 
     base = os.environ.get("VIDEO_S_LLM_BASE", DEFAULT_BASE)
-    client = LLMClient(LLMConfig(base_url=base, model=default_model(base)))
+    config = qwen4_config(base, model=default_model(base))
+    client = LLMClient(config)
+    print(f"модель: {config.model}; vision: {'вкл' if config.vision else 'выкл'}")
     pipeline = Pipeline(root, source, work_dir, answers=_stdin_answers, llm=client)
     try:
         result = pipeline.run()
