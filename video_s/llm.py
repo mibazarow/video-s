@@ -86,13 +86,13 @@ class LLMClient:
 
         last_err = None
         for attempt in range(2):
-            started = time.time()
+            started = time.perf_counter()
             try:
                 status, body = self._transport(url, payload, self.config.timeout_s)
             except Exception as e:
                 last_err = f"{type(e).__name__}: {e}"
                 continue
-            latency = time.time() - started
+            latency = max(time.perf_counter() - started, 1e-6)
             if status >= 500:
                 last_err = f"HTTP {status}: {_body_tail(body)}"
                 continue

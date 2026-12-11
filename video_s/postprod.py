@@ -201,7 +201,7 @@ def make_subtitles(final_path, work_dir, terms_path=None):
     }
 
 
-def run(source, root, offset=3, remove_silence=True):
+def run(source, root, offset=3, remove_silence=True, keep_default=0.3, keep_logical=0.7):
     root = Path(root)
     source = Path(source)
     work = root / "work" / source.stem
@@ -229,12 +229,12 @@ def run(source, root, offset=3, remove_silence=True):
         sil = detect_silences(source, work, duration_s=duration_s)
         print(f"postprod: silences {sil['count']} / {sil['total_s']:.1f}s", flush=True)
         pause_cuts = plan_pauses(sil["silences"], segments, duration_s, block_starts,
-                                 keep_default=0.3, keep_logical=0.7)
+                                 keep_default=keep_default, keep_logical=keep_logical)
         print(f"postprod: pause cuts {len(pause_cuts)} / {sum(b-a for a,b in pause_cuts):.1f}s", flush=True)
         cuts = merge_cuts(cuts + cuts_to_frames(pause_cuts, fps))
         pauses = {"count": len(pause_cuts), "total_s": sum(b - a for a, b in pause_cuts),
                   "silence_count": sil["count"], "silence_total_s": sil["total_s"],
-                  "keep_default": 0.3, "keep_logical": 0.7}
+                  "keep_default": keep_default, "keep_logical": keep_logical}
     cut = cut_in_resolve(source, cuts, offset=offset)
     print(f"postprod: cut timeline {cut['duration_s']:.1f}s, {cut['removed_frames']} frames removed", flush=True)
     h265 = render_h265(out)
@@ -277,13 +277,16 @@ def main(argv=None):
     parser.add_argument("--root", default="/Users/mb/Movies/MONTAZ")
     parser.add_argument("--offset", type=int, default=3)
     parser.add_argument("--no-silence", action="store_true", help="disable pause removal")
+    parser.add_argument("--keep-default", type=float, default=0.3)
+    parser.add_argument("--keep-logical", type=float, default=0.7)
     args = parser.parse_args(argv)
     root = Path(args.root).resolve()
     source = Path(args.source)
     if not source.is_absolute():
         source = root / source
     try:
-        report = run(source.resolve(), root, offset=args.offset, remove_silence=not args.no_silence)
+        report = run(source.resolve(), root, offset=args.offset, remove_silence=not args.no_silence,
+                     keep_default=args.keep_default, keep_logical=args.keep_logical)
     except Exception as e:
         print(f"ошибка: {e}", file=sys.stderr)
         return 2
