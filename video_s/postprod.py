@@ -6,7 +6,10 @@ import time
 from pathlib import Path
 
 from video_s.resolve_api import LIB_PATH, MODULE_DIR
+from video_s.silence_plan import cuts_to_frames, merge_cuts, plan_pauses
 from video_s.state import JobState
+from video_s.tools.probe import probe_source
+from video_s.tools.silence import detect_silences
 from video_s.tools.tonkode import tonkode_h264
 from video_s.tools.transcribe import transcribe
 
@@ -73,7 +76,7 @@ def _connect():
     raise RuntimeError("media pool not ready")
 
 
-def cut_in_resolve(source, plan_path, timeline_name="video-final", offset=3):
+def cut_in_resolve(source, cuts, timeline_name="video-final", offset=3):
     _, pm, project, media_pool = _connect()
     source = Path(source).resolve()
     item = next((c for c in media_pool.GetCurrentFolder().GetClipList()
@@ -84,7 +87,6 @@ def cut_in_resolve(source, plan_path, timeline_name="video-final", offset=3):
             raise RuntimeError(f"could not import {source}")
         item = imported[0]
     source_end = int(item.GetClipProperty("Frames"))
-    cuts = parse_plan_frames(plan_path)
     kept = build_kept_ranges(cuts, source_end, offset)
 
     for i in range(1, project.GetTimelineCount() + 1):
@@ -159,6 +161,7 @@ def render_h265(out_dir, width=3840, height=2160, custom_name="video-h265", time
     if not project.StartRendering():
         raise RuntimeError("could not start rendering")
     deadline = time.time() + timeout_s
+    next_report = time.time()
     while time.time() < deadline:
         status = project.GetRenderJobStatus(job)
         state = status.get("JobStatus") if isinstance(status, dict) else None
@@ -168,6 +171,10 @@ def render_h265(out_dir, width=3840, height=2160, custom_name="video-h265", time
             raise RuntimeError(f"render failed: {status}")
         if not project.IsRenderingInProgress():
             raise RuntimeError(f"rendering stopped: {status}")
+        if time.time() >= next_report:
+            pct = status.get("CompletionPercentage") if isinstance(status, dict) else None
+            print(f"render: {pct}%", flush=True)
+            next_report = time.time() + 20
         time.sleep(2)
     else:
         raise RuntimeError(f"render timed out after {timeout_s} s")
@@ -194,7 +201,7 @@ def make_subtitles(final_path, work_dir, terms_path=None):
     }
 
 
-def run(source, root, offset=3):
+def run(source, root, offset=3, remove_silence=True):
     root = Path(root)
     source = Path(source)
     work = root / "work" / source.stem
@@ -205,11 +212,37 @@ def run(source, root, offset=3):
     if state.stage != "PLAN_APPROVED":
         raise RuntimeError(f"state is {state.stage}, need PLAN_APPROVED")
     out = root / "OUT"
-    cut = cut_in_resolve(source, plan, offset=offset)
+    plan_cuts = parse_plan_frames(plan)
+    print("postprod: plan cuts", len(plan_cuts), flush=True)
+    facts = probe_source(source, work)
+    duration_s = float(facts["duration_s"])
+    fps = float(facts["fps"])
+    pauses = {"count": 0, "total_s": 0.0, "silence_count": 0, "silence_total_s": 0.0}
+    cuts = list(plan_cuts)
+    if remove_silence:
+        segments = json.loads((work / "transcript" / "source.json").read_text(encoding="utf-8"))["segments"]
+        try:
+            blocks = json.loads((work / "storyboard" / "storyboard.json").read_text(encoding="utf-8"))["blocks"]
+            block_starts = {int(b["from_seg"]) for b in blocks} - {1}
+        except Exception:
+            block_starts = set()
+        sil = detect_silences(source, work, duration_s=duration_s)
+        print(f"postprod: silences {sil['count']} / {sil['total_s']:.1f}s", flush=True)
+        pause_cuts = plan_pauses(sil["silences"], segments, duration_s, block_starts,
+                                 keep_default=0.3, keep_logical=0.7)
+        print(f"postprod: pause cuts {len(pause_cuts)} / {sum(b-a for a,b in pause_cuts):.1f}s", flush=True)
+        cuts = merge_cuts(cuts + cuts_to_frames(pause_cuts, fps))
+        pauses = {"count": len(pause_cuts), "total_s": sum(b - a for a, b in pause_cuts),
+                  "silence_count": sil["count"], "silence_total_s": sil["total_s"],
+                  "keep_default": 0.3, "keep_logical": 0.7}
+    cut = cut_in_resolve(source, cuts, offset=offset)
+    print(f"postprod: cut timeline {cut['duration_s']:.1f}s, {cut['removed_frames']} frames removed", flush=True)
     h265 = render_h265(out)
+    print(f"postprod: H.265 {h265['path']}", flush=True)
     final = tonkode_h264(h265["path"], out / "video-final.mp4", log_path=work / "logs" / "tonkode.log")
+    print(f"postprod: H.264 {final['path']}", flush=True)
     subs = make_subtitles(final["path"], work / "subtitles", terms_path=root / "terms.txt")
-    report = {"source": str(source), "cut": cut, "h265": h265, "final": final, "subtitles": subs}
+    report = {"source": str(source), "cut": cut, "pauses": pauses, "h265": h265, "final": final, "subtitles": subs}
     (work / "postprod.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     (out / "report.md").write_text(_report_md(report), encoding="utf-8")
     return report
@@ -226,6 +259,9 @@ def _report_md(report):
         f"- offset: {cut['offset']} frames inward",
         f"- duration: {cut['duration_s']:.3f} s ({cut['duration_frames']} frames @ {cut['fps']:g} fps)",
         f"- removed: {cut['removed_frames'] / cut['fps']:.3f} s",
+        f"- pauses: {report['pauses']['count']} cuts, {report['pauses']['total_s']:.3f} s;"
+        f" silencedetect {report['pauses']['silence_count']} pauses / {report['pauses']['silence_total_s']:.1f} s;"
+        f" keep {report['pauses']['keep_default']}/{report['pauses']['keep_logical']} s",
         f"- h265: {report['h265']['path']} ({report['h265']['bytes']} bytes)",
         f"- final: {report['final']['path']} ({report['final']['bytes']} bytes)",
         f"- subtitles: {report['subtitles']['path']} ({report['subtitles']['bytes']} bytes,"
@@ -240,13 +276,14 @@ def main(argv=None):
     parser.add_argument("source")
     parser.add_argument("--root", default="/Users/mb/Movies/MONTAZ")
     parser.add_argument("--offset", type=int, default=3)
+    parser.add_argument("--no-silence", action="store_true", help="disable pause removal")
     args = parser.parse_args(argv)
     root = Path(args.root).resolve()
     source = Path(args.source)
     if not source.is_absolute():
         source = root / source
     try:
-        report = run(source.resolve(), root, offset=args.offset)
+        report = run(source.resolve(), root, offset=args.offset, remove_silence=not args.no_silence)
     except Exception as e:
         print(f"ошибка: {e}", file=sys.stderr)
         return 2

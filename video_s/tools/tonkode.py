@@ -5,7 +5,7 @@ FFMPEG = "/opt/homebrew/bin/ffmpeg"
 TIMEOUT_S = 3600
 
 
-def tonkode_h264(src, dst, bitrate="6000k", maxrate="9000k", bufsize="18000k",
+def tonkode_h264(src, dst, bitrate="16000k", maxrate="24000k", bufsize="48000k",
                  level="5.2", log_path=None):
     src = Path(src)
     dst = Path(dst)
@@ -16,7 +16,7 @@ def tonkode_h264(src, dst, bitrate="6000k", maxrate="9000k", bufsize="18000k",
         "-b:v", bitrate, "-maxrate", maxrate, "-bufsize", bufsize,
         "-profile:v", "high", "-level", str(level), "-pix_fmt", "yuv420p",
         "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
-        "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
+        "-c:a", "aac", "-b:a", "256k", "-movflags", "+faststart",
         str(dst),
     ]
     try:
