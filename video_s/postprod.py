@@ -1,0 +1,258 @@
+import argparse
+import json
+import re
+import sys
+import time
+from pathlib import Path
+
+from video_s.resolve_api import LIB_PATH, MODULE_DIR
+from video_s.state import JobState
+from video_s.tools.tonkode import tonkode_h264
+from video_s.tools.transcribe import transcribe
+
+
+def parse_plan_frames(plan_path):
+    text = Path(plan_path).read_text(encoding="utf-8")
+    cuts = [(int(a), int(b)) for a, b in re.findall(r"frames=(\d+)-(\d+)", text)]
+    if not cuts:
+        raise ValueError("plan has no frame ranges")
+    cuts.sort()
+    for a, b in cuts:
+        if a < 0 or b <= a:
+            raise ValueError(f"invalid cut range {a}-{b}")
+    for prev, cur in zip(cuts, cuts[1:]):
+        if cur[0] < prev[1]:
+            raise ValueError("plan cuts overlap")
+    return cuts
+
+
+def build_kept_ranges(cuts, source_end_frame, offset=3):
+    if offset < 0:
+        raise ValueError("offset must be >= 0")
+    if source_end_frame <= 0:
+        raise ValueError("source_end_frame must be positive")
+    shrunk = []
+    for a, b in sorted(cuts):
+        a2, b2 = a + offset, b - offset
+        if b2 <= a2:
+            raise ValueError(f"cut {a}-{b} too short for offset {offset}")
+        shrunk.append((a2, b2))
+    kept = []
+    pos = 0
+    for a, b in shrunk:
+        if a < pos:
+            raise ValueError("cuts overlap after offset")
+        if a > pos:
+            kept.append((pos, a))
+        pos = b
+    if pos > source_end_frame:
+        raise ValueError("cut range exceeds source")
+    if pos < source_end_frame:
+        kept.append((pos, source_end_frame))
+    return kept
+
+
+def _connect():
+    sys.path.insert(0, MODULE_DIR)
+    import os
+    os.environ["RESOLVE_SCRIPT_LIB"] = LIB_PATH
+    os.environ["RESOLVE_SCRIPT_API"] = MODULE_DIR
+    import DaVinciResolveScript
+    resolve = DaVinciResolveScript.scriptapp("Resolve")
+    if resolve is None:
+        raise RuntimeError("Resolve not running or external scripting disabled")
+    pm = resolve.GetProjectManager()
+    project = pm.GetCurrentProject() if pm else None
+    if project is None:
+        raise RuntimeError("no open Resolve project")
+    for _ in range(20):
+        media_pool = project.GetMediaPool()
+        if media_pool is not None:
+            return resolve, pm, project, media_pool
+        time.sleep(0.5)
+    raise RuntimeError("media pool not ready")
+
+
+def cut_in_resolve(source, plan_path, timeline_name="video-final", offset=3):
+    _, pm, project, media_pool = _connect()
+    source = Path(source).resolve()
+    item = next((c for c in media_pool.GetCurrentFolder().GetClipList()
+                 if c.GetName() == source.name), None)
+    if item is None:
+        imported = media_pool.ImportMedia([str(source)])
+        if not imported:
+            raise RuntimeError(f"could not import {source}")
+        item = imported[0]
+    source_end = int(item.GetClipProperty("Frames"))
+    cuts = parse_plan_frames(plan_path)
+    kept = build_kept_ranges(cuts, source_end, offset)
+
+    for i in range(1, project.GetTimelineCount() + 1):
+        existing = project.GetTimelineByIndex(i)
+        if existing.GetName() == timeline_name:
+            media_pool.DeleteTimelines([existing])
+            break
+
+    timeline = media_pool.CreateEmptyTimeline(timeline_name)
+    if timeline is None:
+        raise RuntimeError(f"could not create timeline {timeline_name}")
+    timeline.SetStartTimecode("00:00:00:00")
+    record = timeline.GetStartFrame()
+    for a, b in kept:
+        placed = media_pool.AppendToTimeline([{
+            "mediaPoolItem": item,
+            "startFrame": a,
+            "endFrame": b,
+            "recordFrame": record,
+        }])
+        if not placed:
+            raise RuntimeError(f"could not append source range {a}-{b}")
+        record += b - a
+
+    expected = sum(b - a for a, b in kept)
+    actual = timeline.GetEndFrame() - timeline.GetStartFrame()
+    if actual != expected:
+        raise RuntimeError(f"timeline duration {actual} != expected {expected}")
+    if not timeline.GetItemListInTrack("video", 1) or not timeline.GetItemListInTrack("audio", 1):
+        raise RuntimeError("timeline has no video/audio items")
+    project.SetCurrentTimeline(timeline)
+    pm.SaveProject()
+    return {
+        "timeline": timeline_name,
+        "source_end_frame": source_end,
+        "cuts": cuts,
+        "kept": kept,
+        "offset": offset,
+        "duration_frames": actual,
+        "fps": float(project.GetSetting("timelineFrameRate")),
+        "duration_s": actual / float(project.GetSetting("timelineFrameRate")),
+        "removed_frames": source_end - actual,
+    }
+
+
+def render_h265(out_dir, width=3840, height=2160, custom_name="video-h265", timeout_s=1800):
+    resolve, _, project, _ = _connect()
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    resolve.OpenPage("deliver")
+    if not project.SetCurrentRenderMode(1):
+        raise RuntimeError("could not switch render mode to Single clip")
+    if not project.SetCurrentRenderFormatAndCodec("MP4", "H265"):
+        raise RuntimeError("could not set MP4/H265")
+    fmt = project.GetCurrentRenderFormatAndCodec()
+    if fmt.get("format") != "mp4" or fmt.get("codec") != "H265":
+        raise RuntimeError(f"unexpected render format {fmt}")
+    if not project.SetRenderSettings({
+        "SelectAllFrames": True,
+        "TargetDir": str(out_dir),
+        "CustomName": custom_name,
+        "ExportVideo": True,
+        "ExportAudio": True,
+        "FormatWidth": width,
+        "FormatHeight": height,
+    }):
+        raise RuntimeError("could not set render settings")
+    project.DeleteAllRenderJobs()
+    job = project.AddRenderJob()
+    if not job:
+        raise RuntimeError("could not add render job")
+    if not project.StartRendering():
+        raise RuntimeError("could not start rendering")
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        status = project.GetRenderJobStatus(job)
+        state = status.get("JobStatus") if isinstance(status, dict) else None
+        if state == "Complete":
+            break
+        if state == "Failed":
+            raise RuntimeError(f"render failed: {status}")
+        if not project.IsRenderingInProgress():
+            raise RuntimeError(f"rendering stopped: {status}")
+        time.sleep(2)
+    else:
+        raise RuntimeError(f"render timed out after {timeout_s} s")
+    path = out_dir / f"{custom_name}.mp4"
+    if not path.exists():
+        raise RuntimeError(f"render finished but {path} is missing")
+    return {"path": str(path), "bytes": path.stat().st_size}
+
+
+def make_subtitles(final_path, work_dir, terms_path=None):
+    final_path = Path(final_path)
+    work_dir = Path(work_dir)
+    terms = Path(terms_path) if terms_path and Path(terms_path).exists() else None
+    facts = transcribe(final_path, work_dir, terms_path=terms)
+    srt = work_dir / "transcript" / "source.srt"
+    dst = final_path.with_suffix(".srt")
+    dst.write_text(srt.read_text(encoding="utf-8"), encoding="utf-8")
+    return {
+        "path": str(dst),
+        "bytes": dst.stat().st_size,
+        "segments": len(facts["segments"]),
+        "elapsed_s": facts["elapsed_s"],
+        "ladder_collapsed": facts.get("ladder_collapsed", 0),
+    }
+
+
+def run(source, root, offset=3):
+    root = Path(root)
+    source = Path(source)
+    work = root / "work" / source.stem
+    plan = work / "plan" / "plan.md"
+    if not plan.exists():
+        raise RuntimeError(f"approved plan not found: {plan}")
+    state = JobState.load(work)
+    if state.stage != "PLAN_APPROVED":
+        raise RuntimeError(f"state is {state.stage}, need PLAN_APPROVED")
+    out = root / "OUT"
+    cut = cut_in_resolve(source, plan, offset=offset)
+    h265 = render_h265(out)
+    final = tonkode_h264(h265["path"], out / "video-final.mp4", log_path=work / "logs" / "tonkode.log")
+    subs = make_subtitles(final["path"], work / "subtitles", terms_path=root / "terms.txt")
+    report = {"source": str(source), "cut": cut, "h265": h265, "final": final, "subtitles": subs}
+    (work / "postprod.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    (out / "report.md").write_text(_report_md(report), encoding="utf-8")
+    return report
+
+
+def _report_md(report):
+    cut = report["cut"]
+    lines = [
+        "# Постпродакшн",
+        "",
+        f"- source: {report['source']}",
+        f"- timeline: {cut['timeline']}",
+        f"- cuts: {len(cut['cuts'])}",
+        f"- offset: {cut['offset']} frames inward",
+        f"- duration: {cut['duration_s']:.3f} s ({cut['duration_frames']} frames @ {cut['fps']:g} fps)",
+        f"- removed: {cut['removed_frames'] / cut['fps']:.3f} s",
+        f"- h265: {report['h265']['path']} ({report['h265']['bytes']} bytes)",
+        f"- final: {report['final']['path']} ({report['final']['bytes']} bytes)",
+        f"- subtitles: {report['subtitles']['path']} ({report['subtitles']['bytes']} bytes,"
+        f" {report['subtitles']['segments']} segments)",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="VIDEO-S postproduction: cut, render, H.264, subtitles")
+    parser.add_argument("source")
+    parser.add_argument("--root", default="/Users/mb/Movies/MONTAZ")
+    parser.add_argument("--offset", type=int, default=3)
+    args = parser.parse_args(argv)
+    root = Path(args.root).resolve()
+    source = Path(args.source)
+    if not source.is_absolute():
+        source = root / source
+    try:
+        report = run(source.resolve(), root, offset=args.offset)
+    except Exception as e:
+        print(f"ошибка: {e}", file=sys.stderr)
+        return 2
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
