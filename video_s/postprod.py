@@ -5,9 +5,11 @@ import sys
 import time
 from pathlib import Path
 
+from video_s.noise_plan import expand_cuts, marker_cuts
 from video_s.resolve_api import LIB_PATH, MODULE_DIR
 from video_s.silence_plan import cuts_to_frames, merge_cuts, plan_pauses
 from video_s.state import JobState
+from video_s.tools.noise import detect_coughs
 from video_s.tools.probe import probe_source
 from video_s.tools.silence import detect_silences
 from video_s.tools.tonkode import tonkode_h264
@@ -201,7 +203,8 @@ def make_subtitles(final_path, work_dir, terms_path=None):
     }
 
 
-def run(source, root, offset=3, remove_silence=True, keep_default=0.3, keep_logical=0.7):
+def run(source, root, offset=3, remove_silence=True, remove_coughs=True,
+        keep_default=0.3, keep_logical=0.7):
     root = Path(root)
     source = Path(source)
     work = root / "work" / source.stem
@@ -218,9 +221,12 @@ def run(source, root, offset=3, remove_silence=True, keep_default=0.3, keep_logi
     duration_s = float(facts["duration_s"])
     fps = float(facts["fps"])
     pauses = {"count": 0, "total_s": 0.0, "silence_count": 0, "silence_total_s": 0.0}
+    coughs = {"count": 0, "total_s": 0.0, "candidates": 0, "cuts": []}
     cuts = list(plan_cuts)
-    if remove_silence:
+    segments = None
+    if remove_silence or remove_coughs:
         segments = json.loads((work / "transcript" / "source.json").read_text(encoding="utf-8"))["segments"]
+    if remove_silence:
         try:
             blocks = json.loads((work / "storyboard" / "storyboard.json").read_text(encoding="utf-8"))["blocks"]
             block_starts = {int(b["from_seg"]) for b in blocks} - {1}
@@ -235,6 +241,14 @@ def run(source, root, offset=3, remove_silence=True, keep_default=0.3, keep_logi
         pauses = {"count": len(pause_cuts), "total_s": sum(b - a for a, b in pause_cuts),
                   "silence_count": sil["count"], "silence_total_s": sil["total_s"],
                   "keep_default": keep_default, "keep_logical": keep_logical}
+    if remove_coughs:
+        noise = detect_coughs(source, work)
+        cough_cuts = expand_cuts(merge_cuts(noise["cuts"] + marker_cuts(segments or [])), duration_s)
+        cuts = merge_cuts(cuts + cuts_to_frames(cough_cuts, fps))
+        coughs = {"count": len(cough_cuts), "total_s": sum(b - a for a, b in cough_cuts),
+                  "candidates": len(noise["candidates"]), "cuts": cough_cuts}
+        print(f"postprod: cough cuts {len(cough_cuts)} / {sum(b-a for a,b in cough_cuts):.1f}s "
+              f"(candidates {len(noise['candidates'])})", flush=True)
     cut = cut_in_resolve(source, cuts, offset=offset)
     print(f"postprod: cut timeline {cut['duration_s']:.1f}s, {cut['removed_frames']} frames removed", flush=True)
     h265 = render_h265(out)
@@ -242,7 +256,8 @@ def run(source, root, offset=3, remove_silence=True, keep_default=0.3, keep_logi
     final = tonkode_h264(h265["path"], out / "video-final.mp4", log_path=work / "logs" / "tonkode.log")
     print(f"postprod: H.264 {final['path']}", flush=True)
     subs = make_subtitles(final["path"], work / "subtitles", terms_path=root / "terms.txt")
-    report = {"source": str(source), "cut": cut, "pauses": pauses, "h265": h265, "final": final, "subtitles": subs}
+    report = {"source": str(source), "cut": cut, "pauses": pauses, "coughs": coughs,
+              "h265": h265, "final": final, "subtitles": subs}
     (work / "postprod.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     (out / "report.md").write_text(_report_md(report), encoding="utf-8")
     return report
@@ -262,6 +277,8 @@ def _report_md(report):
         f"- pauses: {report['pauses']['count']} cuts, {report['pauses']['total_s']:.3f} s;"
         f" silencedetect {report['pauses']['silence_count']} pauses / {report['pauses']['silence_total_s']:.1f} s;"
         f" keep {report['pauses']['keep_default']}/{report['pauses']['keep_logical']} s",
+        f"- coughs: {report['coughs']['count']} cuts, {report['coughs']['total_s']:.3f} s;"
+        f" candidates {report['coughs']['candidates']}",
         f"- h265: {report['h265']['path']} ({report['h265']['bytes']} bytes)",
         f"- final: {report['final']['path']} ({report['final']['bytes']} bytes)",
         f"- subtitles: {report['subtitles']['path']} ({report['subtitles']['bytes']} bytes,"
@@ -279,6 +296,7 @@ def main(argv=None):
     parser.add_argument("--no-silence", action="store_true", help="disable pause removal")
     parser.add_argument("--keep-default", type=float, default=0.3)
     parser.add_argument("--keep-logical", type=float, default=0.7)
+    parser.add_argument("--no-coughs", action="store_true", help="disable cough removal")
     args = parser.parse_args(argv)
     root = Path(args.root).resolve()
     source = Path(args.source)
@@ -286,7 +304,8 @@ def main(argv=None):
         source = root / source
     try:
         report = run(source.resolve(), root, offset=args.offset, remove_silence=not args.no_silence,
-                     keep_default=args.keep_default, keep_logical=args.keep_logical)
+                     remove_coughs=not args.no_coughs, keep_default=args.keep_default,
+                     keep_logical=args.keep_logical)
     except Exception as e:
         print(f"ошибка: {e}", file=sys.stderr)
         return 2

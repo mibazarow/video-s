@@ -37,6 +37,7 @@ def run(source, config, answers=None):
         source, root,
         offset=config.offset,
         remove_silence=config.remove_silence,
+        remove_coughs=config.remove_coughs,
         keep_default=config.keep_default,
         keep_logical=config.keep_logical,
     )

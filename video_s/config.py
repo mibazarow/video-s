@@ -26,6 +26,7 @@ class Config:
     keep_default: float = 0.3
     keep_logical: float = 0.7
     remove_silence: bool = True
+    remove_coughs: bool = True
 
     @classmethod
     def load(cls, path=None):
@@ -46,6 +47,7 @@ class Config:
             keep_default=float(env.get("VIDEO_S_KEEP_DEFAULT", data.get("keep_default", 0.3))),
             keep_logical=float(env.get("VIDEO_S_KEEP_LOGICAL", data.get("keep_logical", 0.7))),
             remove_silence=str(env.get("VIDEO_S_REMOVE_SILENCE", data.get("remove_silence", True))).lower() not in ("0", "false", "no", "off"),
+            remove_coughs=str(env.get("VIDEO_S_REMOVE_COUGHS", data.get("remove_coughs", True))).lower() not in ("0", "false", "no", "off"),
         )
 
     def as_dict(self):

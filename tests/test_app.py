@@ -30,7 +30,7 @@ class TestApp(unittest.TestCase):
             self.assertTrue(callable(kwargs["answers"]))
             post_run.assert_called_once_with(
                 source.resolve(), root.resolve(), offset=3, remove_silence=True,
-                keep_default=0.3, keep_logical=0.7,
+                remove_coughs=True, keep_default=0.3, keep_logical=0.7,
             )
             self.assertEqual(result["plan"]["stage"], "PLAN_APPROVED")
             self.assertIn("final", result["postprod"])
