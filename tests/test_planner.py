@@ -236,6 +236,23 @@ class TestPlanFromStoryboard(unittest.TestCase):
         self.assertEqual(plan["cuts"][1]["from_frame"], round(48.0 * 30.0))
         self.assertEqual(plan["cuts"][1]["to_frame"], round(59.0 * 30.0))
 
+    def test_fractional_segment_does_not_spill_into_next(self):
+        segments = make_segments(20, step=6.0, dur=5.0)
+        segments[5]["start"] = 30.04
+        segments[5]["end"] = 31.74
+        segments[6]["start"] = 31.74
+        sb = storyboard_with_cut([{
+            "from_seg": 6, "to_seg": 6, "verdict": "cut",
+            "quote_first": "segment 6 text", "quote_last": "segment 6 text",
+            "reason": "оффтоп", "start": 30.04, "end": 31.74,
+        }], [keep_block(1, 5), keep_block(7, 20)])
+        plan = plan_from_storyboard(sb, segments, duration_s=120.0, fps=30.0)
+        self.assertEqual(plan["cut_count"], 1)
+        cut = plan["cuts"][0]
+        self.assertEqual(cut["from_frame"], 902)
+        self.assertEqual(cut["to_frame"], 952)
+        self.assertEqual(cut["quote_last"], "segment 6 text")
+
     def test_no_cut_blocks_raises(self):
         segments = make_segments(20, step=6.0, dur=5.0)
         sb = storyboard_with_cut([], [keep_block(1, 20)])

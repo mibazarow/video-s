@@ -1,10 +1,12 @@
 import ast
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 from video_s.tools import TOOLS, VISION_TOOLS
+from video_s.tools.transcribe import _collapse_ladders, _run
 from video_s.tools.transcript_io import read_transcript
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -65,6 +67,35 @@ class TestReadTranscript(unittest.TestCase):
                 read_transcript(td, 0, 5)
             with self.assertRaises(ValueError):
                 read_transcript(td, 10, 5)
+
+
+class TestCollapseLadders(unittest.TestCase):
+    def test_collapses_more_than_five_identical(self):
+        segs = [{"id": i + 1, "start": float(i), "end": float(i + 1), "text": "same"} for i in range(7)]
+        out, removed = _collapse_ladders(segs)
+        self.assertEqual(len(out), 1)
+        self.assertEqual(removed, 6)
+
+    def test_keeps_five_identical(self):
+        segs = [{"id": i + 1, "start": float(i), "end": float(i + 1), "text": "same"} for i in range(5)]
+        out, removed = _collapse_ladders(segs)
+        self.assertEqual(len(out), 5)
+        self.assertEqual(removed, 0)
+
+    def test_alternating_untouched(self):
+        segs = [{"id": i + 1, "start": float(i), "end": float(i + 1), "text": "a" if i % 2 else "b"} for i in range(8)]
+        out, removed = _collapse_ladders(segs)
+        self.assertEqual(len(out), 8)
+        self.assertEqual(removed, 0)
+        self.assertEqual([s["id"] for s in out], list(range(1, 9)))
+
+
+class TestRunDecoding(unittest.TestCase):
+    def test_utf8_stderr_does_not_crash(self):
+        with tempfile.TemporaryDirectory() as td:
+            log = Path(td) / "stderr.log"
+            _run([sys.executable, "-c", "import sys; sys.stderr.write('привет')"], 10, log)
+            self.assertIn("привет", log.read_text(encoding="utf-8"))
 
 
 class TestASTScan(unittest.TestCase):

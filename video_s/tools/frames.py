@@ -48,7 +48,7 @@ def grab_frames(source, work_dir, times, duration_s=None):
                 str(path),
             ]
             try:
-                proc = subprocess.run(argv, capture_output=True, text=True, timeout=TIMEOUT_S)
+                proc = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=TIMEOUT_S)
             except subprocess.TimeoutExpired:
                 raise RuntimeError(f"ffmpeg frame at {t} timed out after {TIMEOUT_S} s")
             log.write(proc.stderr)

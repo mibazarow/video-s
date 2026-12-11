@@ -1,4 +1,5 @@
 import json
+import math
 import re
 from pathlib import Path
 
@@ -304,8 +305,8 @@ def plan_from_storyboard(storyboard, segments, duration_s, fps):
         last_seg = seg_by_id.get(group[-1]["to_seg"])
         if first_seg is None or last_seg is None:
             raise PlannerError("segment id not found")
-        from_frame = round(float(first_seg["start"]) * fps)
-        to_frame = round(float(last_seg["end"]) * fps)
+        from_frame = math.ceil(float(first_seg["start"]) * fps)
+        to_frame = math.floor(float(last_seg["end"]) * fps)
         if to_frame <= from_frame:
             raise PlannerError("cut range is empty")
         reason = "; ".join(b["reason"] for b in group if isinstance(b.get("reason"), str) and b["reason"].strip())

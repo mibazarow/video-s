@@ -34,7 +34,7 @@ def _fmt_srt_time(seconds):
 
 def _run(argv, timeout, log_path):
     try:
-        proc = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+        proc = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
     except subprocess.TimeoutExpired:
         raise RuntimeError(f"{Path(argv[0]).name} timed out after {timeout} s")
     log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -43,6 +43,28 @@ def _run(argv, timeout, log_path):
         reason = proc.stderr.strip().splitlines()[-1] if proc.stderr.strip() else f"exited {proc.returncode}"
         raise RuntimeError(f"{Path(argv[0]).name} failed: {reason}")
     return proc
+
+
+def _collapse_ladders(segments, threshold=5):
+    """Stopgap for M0: keep one segment of a >N identical ladder. M1 adds audio-energy filtering."""
+    out = []
+    removed = 0
+    i = 0
+    while i < len(segments):
+        j = i
+        norm = _normalize_text(segments[i]["text"])
+        while j + 1 < len(segments) and _normalize_text(segments[j + 1]["text"]) == norm:
+            j += 1
+        count = j - i + 1
+        if count > threshold:
+            out.append(segments[i])
+            removed += count - 1
+        else:
+            out.extend(segments[i:j + 1])
+        i = j + 1
+    for idx, s in enumerate(out, 1):
+        s["id"] = idx
+    return out, removed
 
 
 def transcribe(source, work_dir, terms_path=None):
@@ -84,6 +106,8 @@ def transcribe(source, work_dir, terms_path=None):
             continue
         segments.append({"id": len(segments) + 1, "start": seg["start"], "end": seg["end"], "text": text})
 
+    segments, ladder_removed = _collapse_ladders(segments)
+
     lines = []
     for s in segments:
         lines.append(str(s["id"]))
@@ -102,7 +126,9 @@ def transcribe(source, work_dir, terms_path=None):
         "language": "ru",
         "vad": "skipped(no-model)",
         "model": "ggml-large-v3",
-        "no_hallucination_filter": True,
+        "no_hallucination_filter": False,
+        "hallucination_filter": "ladder_collapse_only(M1: audio-energy)",
+        "ladder_collapsed": ladder_removed,
         "segment_filter": "drop_empty",
         "segments": segments,
     }
@@ -113,5 +139,6 @@ def transcribe(source, work_dir, terms_path=None):
         "total_duration_s": total_duration_s,
         "srt_paths": {"raw": str(raw_srt), "final": str(srt)},
         "vad": "skipped(no-model)",
+        "ladder_collapsed": ladder_removed,
         "elapsed_s": time.time() - started,
     }

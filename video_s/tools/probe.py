@@ -32,7 +32,7 @@ def probe_source(source, work_dir):
     ts = _ts()
     argv = [FFPROBE, "-v", "error", "-print_format", "json", "-show_format", "-show_streams", str(source)]
     try:
-        proc = subprocess.run(argv, capture_output=True, text=True, timeout=TIMEOUT_S)
+        proc = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=TIMEOUT_S)
     except subprocess.TimeoutExpired:
         raise RuntimeError("ffprobe timed out after 60 s")
     (logs / f"ffprobe-{ts}.json").write_text(proc.stdout, encoding="utf-8")
