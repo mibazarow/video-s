@@ -1,35 +1,50 @@
 const params = new URLSearchParams(location.search);
 const API = params.get("api") || "http://127.0.0.1:8765";
+const EMPTY_LOG = "Журнал пуст. Выбери исходник и нажми «Смонтировать».";
 const el = (id) => document.getElementById(id);
+
 let events = null;
 let running = false;
 let lines = [];
+let sources = [];
+let currentSource = null;
 let pendingQuestion = null;
+let outPath = "";
+let statusRetries = 0;
 
 function setStatus(text, kind) {
   el("status-text").textContent = text;
-  const dot = el("dot");
-  dot.className = "dot" + (kind ? " " + kind : "");
+  el("dot").className = "dot" + (kind ? " " + kind : "");
+}
+
+function syncControls() {
+  el("start").disabled = running || !currentSource;
+  el("source-trigger").disabled = running || !sources.length;
 }
 
 function setRunning(value) {
   running = value;
-  el("start").disabled = value || !el("source").value;
-  el("source").disabled = value;
+  const start = el("start");
+  start.classList.toggle("loading", value);
+  start.textContent = value ? "Монтаж…" : "Смонтировать";
+  el("log").setAttribute("aria-busy", value ? "true" : "false");
+  if (value) closeList(false);
+  syncControls();
+}
+
+function setProgress(percent) {
+  const p = Math.max(0, Math.min(100, Number(percent) || 0));
+  el("bar").style.transform = "scaleX(" + p / 100 + ")";
+  el("pct").textContent = p + "%";
 }
 
 function logLine(text) {
+  if (!lines.length && el("log").textContent === EMPTY_LOG) el("log").textContent = "";
   lines.push(text);
   if (lines.length > 800) lines = lines.slice(-800);
   const log = el("log");
   log.textContent = lines.join("\n");
   log.scrollTop = log.scrollHeight;
-}
-
-function setProgress(percent) {
-  const p = Math.max(0, Math.min(100, Number(percent) || 0));
-  el("bar").style.width = p + "%";
-  el("pct").textContent = p + "%";
 }
 
 async function api(path, options) {
@@ -51,6 +66,95 @@ function hideQuestion() {
   el("question").classList.add("hidden");
 }
 
+function openList() {
+  const trigger = el("source-trigger");
+  if (trigger.disabled) return;
+  el("source-list").hidden = false;
+  trigger.setAttribute("aria-expanded", "true");
+  const selected = el("source-list").querySelector('[aria-selected="true"]')
+    || el("source-list").firstElementChild;
+  if (selected) selected.focus();
+}
+
+function closeList(refocus) {
+  el("source-list").hidden = true;
+  el("source-trigger").setAttribute("aria-expanded", "false");
+  if (refocus) el("source-trigger").focus();
+}
+
+function focusOption(delta) {
+  const options = [...el("source-list").querySelectorAll('[role="option"]')];
+  if (!options.length) return;
+  let index = options.indexOf(document.activeElement);
+  index = index < 0 ? 0 : (index + delta + options.length) % options.length;
+  options[index].focus();
+}
+
+function selectSource(name) {
+  currentSource = name;
+  renderSources();
+  closeList(false);
+  el("source-trigger").focus();
+}
+
+function renderSources() {
+  el("source-value").textContent = currentSource || "нет mp4 в MONTAZ";
+  const list = el("source-list");
+  list.innerHTML = "";
+  sources.forEach((name, index) => {
+    const item = document.createElement("li");
+    item.id = "source-" + index;
+    item.setAttribute("role", "option");
+    item.setAttribute("aria-selected", String(name === currentSource));
+    item.tabIndex = -1;
+    item.textContent = name;
+    item.addEventListener("click", () => selectSource(name));
+    list.appendChild(item);
+  });
+  syncControls();
+}
+
+async function loadSources() {
+  try {
+    const data = await api("/api/sources");
+    sources = Array.isArray(data.sources) ? data.sources : [];
+    if (!sources.includes(currentSource)) currentSource = sources[0] || null;
+    renderSources();
+  } catch (_) {
+    setStatus("daemon: нет связи", "err");
+  }
+}
+
+async function loadStatus() {
+  try {
+    const status = await api("/api/status");
+    statusRetries = 0;
+    outPath = status.out || "";
+    el("info").textContent = outPath ? "OUT: " + outPath : "";
+    if (status.running) {
+      setRunning(true);
+      setStatus("монтаж идёт", "busy");
+      el("state-text").textContent = "Идёт монтаж: " + (status.source || "");
+    } else if (status.error) {
+      setRunning(false);
+      setStatus("ошибка", "err");
+      el("state-text").textContent = status.error;
+    } else if (status.final) {
+      setRunning(false);
+      setStatus("готово", "ok");
+      el("state-text").textContent = "Готово. Финал в OUT.";
+      showFinal(status.final);
+      setProgress(100);
+    } else {
+      setRunning(false);
+      setStatus("daemon на связи", "ok");
+    }
+  } catch (_) {
+    setStatus("daemon: нет связи", "err");
+    if (statusRetries++ < 10) setTimeout(loadStatus, 1000);
+  }
+}
+
 async function answer(value) {
   if (!pendingQuestion) return;
   hideQuestion();
@@ -63,6 +167,23 @@ async function answer(value) {
     logLine("> " + value);
   } catch (e) {
     logLine("Не удалось ответить: " + e.message);
+  }
+}
+
+async function start() {
+  if (!currentSource || running) return;
+  el("final").classList.add("hidden");
+  hideQuestion();
+  lines = [];
+  el("log").textContent = "";
+  try {
+    await api("/api/jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ source: currentSource }),
+    });
+  } catch (e) {
+    logLine("Не удалось запустить: " + e.message);
   }
 }
 
@@ -89,10 +210,13 @@ function handleEvent(event) {
       el("qtext").textContent = event.prompt;
       el("question").classList.remove("hidden");
       setStatus("нужен ответ", "busy");
+      el("state-text").textContent = "Ждёт ответа.";
+      requestAnimationFrame(() => el("question").focus());
       break;
     case "answer":
       hideQuestion();
       setStatus("монтаж идёт", "busy");
+      el("state-text").textContent = "Монтаж идёт.";
       break;
     case "done":
       setRunning(false);
@@ -100,6 +224,7 @@ function handleEvent(event) {
       el("state-text").textContent = "Готово. Финал в OUT.";
       showFinal(event.final);
       setProgress(100);
+      requestAnimationFrame(() => el("final").focus());
       break;
     case "error":
       setRunning(false);
@@ -114,94 +239,92 @@ function connectEvents() {
   if (events) events.close();
   events = new EventSource(API + "/api/events");
   events.onopen = () => {
-  setStatus("daemon на связи", "ok");
-  loadSources();
-  loadStatus();
-};
+    setStatus("daemon на связи", "ok");
+    loadSources();
+    loadStatus();
+  };
   events.onerror = () => setStatus("daemon: переподключение", "err");
   events.onmessage = (message) => {
     try { handleEvent(JSON.parse(message.data)); } catch (_) {}
   };
 }
 
-async function loadSources() {
-  try {
-    const data = await api("/api/sources");
-    const select = el("source");
-    select.innerHTML = "";
-    if (!data.sources.length) {
-      const option = document.createElement("option");
-      option.textContent = "нет mp4 в MONTAZ";
-      option.value = "";
-      select.appendChild(option);
-    } else {
-      for (const name of data.sources) {
-        const option = document.createElement("option");
-        option.value = name;
-        option.textContent = name;
-        select.appendChild(option);
-      }
-    }
-    setRunning(running);
-  } catch (e) {
-    setStatus("daemon: нет связи", "err");
-  }
-}
+const trigger = el("source-trigger");
+const list = el("source-list");
 
-let statusRetries = 0;
-async function loadStatus() {
-  try {
-    const status = await api("/api/status");
-    statusRetries = 0;
-    el("info").textContent = "OUT: " + status.out;
-    if (status.running) {
-      setRunning(true);
-      setStatus("монтаж идёт", "busy");
-    } else if (status.error) {
-      setStatus("ошибка", "err");
-      el("state-text").textContent = status.error;
-    } else if (status.final) {
-      setStatus("готово", "ok");
-      showFinal(status.final);
-    } else {
-      setStatus("daemon на связи", "ok");
-    }
-  } catch (_) {
-    setStatus("daemon: нет связи", "err");
-    if (statusRetries++ < 10) setTimeout(loadStatus, 1000);
-  }
-}
+trigger.addEventListener("click", () => {
+  if (trigger.disabled) return;
+  if (list.hidden) openList(); else closeList(true);
+});
 
-async function start() {
-  const source = el("source").value;
-  if (!source) return;
-  el("final").classList.add("hidden");
-  hideQuestion();
-  lines = [];
-  el("log").textContent = "";
-  try {
-    await api("/api/jobs", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ source }),
-    });
-  } catch (e) {
-    logLine("Не удалось запустить: " + e.message);
+trigger.addEventListener("keydown", (event) => {
+  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    event.preventDefault();
+    if (list.hidden) openList();
+    else focusOption(event.key === "ArrowDown" ? 1 : -1);
+  } else if (event.key === "Enter" || event.key === " ") {
+    event.preventDefault();
+    if (list.hidden) openList();
+    else {
+      const selected = list.querySelector('[aria-selected="true"]') || list.firstElementChild;
+      if (selected) selectSource(selected.textContent);
+    }
+  } else if (event.key === "Escape") {
+    closeList(true);
   }
-}
+});
+
+list.addEventListener("keydown", (event) => {
+  const options = [...list.querySelectorAll('[role="option"]')];
+  const index = options.indexOf(document.activeElement);
+  if (event.key === "ArrowDown") {
+    event.preventDefault();
+    focusOption(1);
+  } else if (event.key === "ArrowUp") {
+    event.preventDefault();
+    focusOption(-1);
+  } else if (event.key === "Home") {
+    event.preventDefault();
+    if (options[0]) options[0].focus();
+  } else if (event.key === "End") {
+    event.preventDefault();
+    if (options.length) options[options.length - 1].focus();
+  } else if (event.key === "Enter" || event.key === " ") {
+    event.preventDefault();
+    if (index >= 0) selectSource(options[index].textContent);
+  } else if (event.key === "Escape") {
+    event.preventDefault();
+    closeList(true);
+  } else if (event.key === "Tab") {
+    closeList(false);
+  }
+});
+
+document.addEventListener("click", (event) => {
+  if (!event.target.closest(".field")) closeList(false);
+});
 
 el("start").addEventListener("click", start);
 el("yes").addEventListener("click", () => answer("да"));
 el("no").addEventListener("click", () => answer("нет"));
-el("clear").addEventListener("click", () => { lines = []; el("log").textContent = ""; });
+el("clear").addEventListener("click", () => { lines = []; el("log").textContent = EMPTY_LOG; });
 el("open-out").addEventListener("click", async () => {
   if (window.__TAURI__ && window.__TAURI__.core) {
     try { await window.__TAURI__.core.invoke("open_out"); } catch (e) { logLine(String(e)); }
-  } else {
-    logLine("OUT откроется в приложении.");
+  } else if (outPath) {
+    logLine("OUT: " + outPath);
   }
 });
 
+document.addEventListener("keydown", (event) => {
+  if ((event.metaKey || event.ctrlKey) && event.key === "Enter" && !running) {
+    event.preventDefault();
+    start();
+  }
+});
+
+el("log").textContent = EMPTY_LOG;
+setRunning(false);
 connectEvents();
 loadSources();
 loadStatus();

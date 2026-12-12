@@ -3,60 +3,75 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#f3ede3">
   <title>VIDEO-S</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23121c2e'/%3E%3Ctext x='32' y='43' font-family='Arial' font-size='26' font-weight='700' fill='%232dd4bf' text-anchor='middle'%3EVS%3C/text%3E%3C/svg%3E">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%238a5a3b'/%3E%3Ctext x='32' y='43' font-family='Arial' font-size='26' font-weight='700' fill='%23fff8f1' text-anchor='middle'%3EVS%3C/text%3E%3C/svg%3E">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
   <header class="top">
-    <div>
+    <div class="brand">
       <h1>VIDEO-S</h1>
-      <p class="muted">Личный монтажный харнес. Один файл, один монтаж.</p>
+      <p class="tagline">Личный монтажный харнес. Один файл, один монтаж.</p>
     </div>
-    <div class="status" id="status"><span class="dot" id="dot"></span><span id="status-text">daemon: проверка</span></div>
+    <div class="status" role="status" aria-live="polite">
+      <span class="dot" id="dot" aria-hidden="true"></span>
+      <span id="status-text">daemon: проверка</span>
+    </div>
   </header>
 
   <main>
-    <section class="controls">
-      <label>
-        <span>Исходник</span>
-        <select id="source"></select>
-      </label>
-      <button id="start">Смонтировать</button>
-      <span class="muted" id="info"></span>
+    <section class="controls" aria-label="Запуск монтажа">
+      <div class="field">
+        <span class="field-label" id="source-label">Исходник</span>
+        <button type="button" class="source-trigger" id="source-trigger"
+                aria-haspopup="listbox" aria-expanded="false"
+                aria-controls="source-list" aria-labelledby="source-label source-value">
+          <span id="source-value">загрузка…</span>
+          <svg class="chevron" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none"
+               stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="m6 9 6 6 6-6"/>
+          </svg>
+        </button>
+        <ul class="source-list" id="source-list" role="listbox" aria-labelledby="source-label" hidden></ul>
+      </div>
+      <button type="button" id="start">Смонтировать</button>
+      <span class="muted info" id="info"></span>
     </section>
 
     <section class="grid">
-      <article class="panel log-panel">
-        <div class="panel-head"><h2>Журнал</h2><button class="ghost" id="clear">Очистить</button></div>
-        <pre id="log" aria-live="polite"></pre>
+      <article class="panel log-panel" aria-labelledby="log-title">
+        <div class="panel-head">
+          <h2 id="log-title">Журнал</h2>
+          <button type="button" class="ghost" id="clear">Очистить</button>
+        </div>
+        <pre id="log" role="log" tabindex="0" aria-live="polite" aria-relevant="additions" aria-busy="false"></pre>
       </article>
 
       <aside class="side">
-        <article class="panel">
-          <h2>Прогресс</h2>
-          <div class="bar"><div id="bar"></div></div>
-          <div class="muted" id="pct">0%</div>
-        </article>
-
-        <article class="panel question hidden" id="question">
-          <h2>Нужен ответ</h2>
-          <p id="qtext"></p>
-          <div class="row">
-            <button id="yes">Да</button>
-            <button class="secondary" id="no">Нет</button>
+        <article class="panel" aria-labelledby="progress-title">
+          <h2 id="progress-title">Ход монтажа</h2>
+          <div class="bar" aria-hidden="true"><div id="bar"></div></div>
+          <div class="progress-meta">
+            <span id="pct">0%</span>
+            <span class="muted" id="state-text">Ожидание.</span>
           </div>
         </article>
 
-        <article class="panel hidden" id="final">
-          <h2>Готово</h2>
-          <p class="path" id="final-path"></p>
-          <button id="open-out">Открыть OUT</button>
+        <article class="panel question hidden" id="question" tabindex="-1" aria-labelledby="q-title">
+          <h2 id="q-title">Нужен ответ</h2>
+          <p id="qtext"></p>
+          <div class="row">
+            <button type="button" id="yes">Да</button>
+            <button type="button" class="secondary" id="no">Нет</button>
+          </div>
         </article>
 
-        <article class="panel">
-          <h2>Статус</h2>
-          <p class="muted" id="state-text">Ожидание.</p>
+        <article class="panel final hidden" id="final" tabindex="-1" aria-labelledby="f-title">
+          <h2 id="f-title">Готово</h2>
+          <p class="path" id="final-path"></p>
+          <button type="button" id="open-out">Открыть OUT</button>
         </article>
       </aside>
     </section>
