@@ -20,6 +20,9 @@ ANSWER_TIMEOUT_S = 3600
 def human_error(message, base=""):
     low = str(message).lower()
     where = f" по адресу {base}" if base else ""
+    if "cannot allocate memory" in low or "error initializing filters" in low:
+        return ("ffmpeg не смог собрать фильтр.",
+                "Нажми «Повторить»: сборка пойдёт частями. План и транскрипт сохранены.")
     if any(k in low for k in ("urlopen", "no route to host", "connection refused",
                               "timed out", "qwen", "llm")):
         return (f"Нет связи с локальной Qwen4{where}.",
