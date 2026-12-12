@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 
 from video_s.config import Config
+from video_s.pipeline import PipelineAborted
 from video_s.server import ServerApp
 
 
@@ -65,3 +66,49 @@ class TestBrief(unittest.TestCase):
                 time.sleep(0.05)
             self.assertEqual(received, ["оставить откаты"])
             self.assertEqual(app.status()["brief"], "оставить откаты")
+
+
+class TestAnswers(unittest.TestCase):
+    def test_free_text_reaches_runner(self):
+        with tempfile.TemporaryDirectory() as td:
+            received = []
+
+            def fake(source, answers, brief=""):
+                received.append(answers("Что поправить?"))
+                return {"postprod": {"final": {"path": "/tmp/final.mp4"}}}
+
+            app = ServerApp(config=Config(root=Path(td)), run_job=fake)
+            app.start("a.mp4")
+            last_id = 0
+            answered = False
+            deadline = time.time() + 5
+            while time.time() < deadline:
+                events = app.bus.wait(last_id, timeout=0.1)
+                for idx, event in events:
+                    last_id = idx
+                    if event["type"] == "question" and not answered:
+                        app.answer("убери блок про хостинг")
+                        answered = True
+                    if event["type"] == "done":
+                        self.assertEqual(received, ["убери блок про хостинг"])
+                        return
+            self.fail("no done event")
+
+    def test_aborted_event(self):
+        def fake(source, answers, brief=""):
+            raise PipelineAborted("раскадровка не принята: нет")
+
+        with tempfile.TemporaryDirectory() as td:
+            app = ServerApp(config=Config(root=Path(td)), run_job=fake)
+            app.start("a.mp4")
+            last_id = 0
+            deadline = time.time() + 5
+            while time.time() < deadline:
+                events = app.bus.wait(last_id, timeout=0.1)
+                for idx, event in events:
+                    last_id = idx
+                    if event["type"] == "aborted":
+                        self.assertEqual(event["message"], "раскадровка не принята: нет")
+                        self.assertFalse(app.running)
+                        return
+            self.fail("no aborted event")

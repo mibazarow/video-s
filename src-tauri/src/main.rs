@@ -72,12 +72,23 @@ fn open_out() -> String {
     out
 }
 
+#[tauri::command]
+fn open_final() -> String {
+    let out = std::env::var("VIDEO_S_OUT")
+        .unwrap_or_else(|_| "/Users/mb/Movies/MONTAZ/OUT".to_string());
+    let path = PathBuf::from(&out).join("video-final.mp4");
+    if path.exists() {
+        let _ = Command::new("open").arg(&path).spawn();
+    }
+    path.to_string_lossy().into_owned()
+}
+
 fn main() {
     let root = repo_root();
     let child = start_server(&root);
     let app = tauri::Builder::default()
         .manage(ServerChild(Mutex::new(child)))
-        .invoke_handler(tauri::generate_handler![open_out])
+        .invoke_handler(tauri::generate_handler![open_out, open_final])
         .build(tauri::generate_context!())
         .expect("error while building VIDEO-S");
     app.run(|app_handle, event| {

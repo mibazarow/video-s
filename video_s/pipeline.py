@@ -178,7 +178,7 @@ class Pipeline:
         self.journal.append("human_answer", prompt="Транскрипт: оставить как есть? [да/нет]", answer=answer)
         if not _is_yes(answer):
             state.save(self.work_dir)
-            raise PipelineAborted("transcript rejected")
+            raise PipelineAborted(f"транскрипт не принят: {str(answer)[:300]}")
         state.approve("transcript", srt, self.journal)
         state.transition("TRANSCRIPT_APPROVED", "transcript approved", self.journal)
         state.save(self.work_dir)
@@ -226,7 +226,7 @@ class Pipeline:
         self.journal.append("human_answer", prompt="Раскадровка верна? [да/нет]", answer=answer)
         if not _is_yes(answer):
             state.save(self.work_dir)
-            raise PipelineAborted("storyboard rejected")
+            raise PipelineAborted(f"раскадровка не принята: {str(answer)[:300]}")
         state.approve("storyboard", storyboard_md, self.journal)
         gate5 = gate5_storyboard_shown(storyboard_md, state.approvals["storyboard"]["sha256"])
         state.record_gate(gate5, self.journal)
@@ -270,7 +270,7 @@ class Pipeline:
         self.journal.append("human_answer", prompt="Резать? [да/нет]", answer=answer)
         if not _is_yes(answer):
             state.save(self.work_dir)
-            raise PipelineAborted("plan rejected")
+            raise PipelineAborted(f"план не принят: {str(answer)[:300]}")
         state.approve("plan", plan_md, self.journal)
         gate6 = gate6_plan_approved(plan_md, state.approvals["plan"]["sha256"])
         state.record_gate(gate6, self.journal)

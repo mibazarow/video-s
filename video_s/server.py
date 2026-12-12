@@ -8,6 +8,7 @@ from pathlib import Path
 
 from video_s.app import run as run_app
 from video_s.config import Config
+from video_s.pipeline import PipelineAborted
 
 ROOT = Path(__file__).resolve().parents[1]
 UI = ROOT / "ui"
@@ -104,6 +105,9 @@ class ServerApp:
             self.final = final
             self.running = False
             self.bus.emit({"type": "done", "final": final})
+        except PipelineAborted as e:
+            self.running = False
+            self.bus.emit({"type": "aborted", "message": str(e)})
         except Exception as e:
             self.error = str(e)
             self.running = False
@@ -125,6 +129,9 @@ class ServerApp:
         return answer
 
     def answer(self, answer):
+        answer = str(answer).strip()[:2000]
+        if not answer:
+            raise ValueError("пустой ответ")
         if not self.running:
             raise RuntimeError("нет активного монтажа")
         self._answers.put(answer)
@@ -253,11 +260,11 @@ def make_handler(state):
                 return
             if path == "/api/answer":
                 answer = str(payload.get("answer", "")).strip()
-                if answer not in ("да", "нет"):
-                    self._json(400, {"error": "answer must be да or нет"})
-                    return
                 try:
                     state.answer(answer)
+                except ValueError as e:
+                    self._json(400, {"error": str(e)})
+                    return
                 except RuntimeError as e:
                     self._json(409, {"error": str(e)})
                     return

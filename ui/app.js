@@ -9,7 +9,9 @@ let lines = [];
 let sources = [];
 let currentSource = null;
 let pendingQuestion = null;
+let answering = false;
 let outPath = "";
+let finalPath = "";
 let statusRetries = 0;
 
 function setStatus(text, kind) {
@@ -58,12 +60,14 @@ async function api(path, options) {
 
 function showFinal(path) {
   if (!path) return;
+  finalPath = path;
   el("final-path").textContent = path;
   el("final").classList.remove("hidden");
 }
 
 function hideQuestion() {
   pendingQuestion = null;
+  el("answer-text").value = "";
   el("question").classList.add("hidden");
 }
 
@@ -158,18 +162,30 @@ async function loadStatus() {
 }
 
 async function answer(value) {
-  if (!pendingQuestion) return;
-  hideQuestion();
+  if (!pendingQuestion || answering) return;
+  const text = String(value || "").trim();
+  if (!text) return;
+  answering = true;
   try {
     await api("/api/answer", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ answer: value }),
+      body: JSON.stringify({ answer: text }),
     });
-    logLine("> " + value);
+    hideQuestion();
+    logLine("> " + text);
   } catch (e) {
     logLine("Не удалось ответить: " + e.message);
+  } finally {
+    answering = false;
   }
+}
+
+function sendAnswer() {
+  const input = el("answer-text");
+  const text = input.value.trim();
+  if (!text) return;
+  answer(text);
 }
 
 async function start() {
@@ -200,8 +216,7 @@ function handleEvent(event) {
       setRunning(true);
       setStatus("монтаж идёт", "busy");
       el("state-text").textContent = "Идёт монтаж: " + event.source;
-      break;
-    case "log":
+      break;    case "log":
       logLine(event.line);
       break;
     case "progress":
@@ -210,10 +225,14 @@ function handleEvent(event) {
     case "question":
       pendingQuestion = event;
       el("qtext").textContent = event.prompt;
+      el("answer-text").value = "";
       el("question").classList.remove("hidden");
       setStatus("нужен ответ", "busy");
       el("state-text").textContent = "Ждёт ответа.";
-      requestAnimationFrame(() => el("question").focus());
+      requestAnimationFrame(() => {
+        el("answer-text").focus();
+        el("question").scrollIntoView({ behavior: "smooth", block: "nearest" });
+      });
       break;
     case "answer":
       hideQuestion();
@@ -227,6 +246,14 @@ function handleEvent(event) {
       showFinal(event.final);
       setProgress(100);
       requestAnimationFrame(() => el("final").focus());
+      break;
+    case "aborted":
+      setRunning(false);
+      hideQuestion();
+      setStatus("остановлено", "err");
+      el("state-text").textContent = event.message;
+      logLine("ОСТАНОВЛЕНО: " + event.message);
+      logLine("Поправь и нажми «Смонтировать» — этап продолжится с этого места.");
       break;
     case "error":
       setRunning(false);
@@ -307,9 +334,20 @@ document.addEventListener("click", (event) => {
 });
 
 el("start").addEventListener("click", start);
+el("answer-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  sendAnswer();
+});
 el("yes").addEventListener("click", () => answer("да"));
 el("no").addEventListener("click", () => answer("нет"));
 el("clear").addEventListener("click", () => { lines = []; el("log").textContent = EMPTY_LOG; });
+el("open-final").addEventListener("click", async () => {
+  if (window.__TAURI__ && window.__TAURI__.core) {
+    try { await window.__TAURI__.core.invoke("open_final"); } catch (e) { logLine(String(e)); }
+  } else if (finalPath) {
+    logLine("Финал: " + finalPath);
+  }
+});
 el("open-out").addEventListener("click", async () => {
   if (window.__TAURI__ && window.__TAURI__.core) {
     try { await window.__TAURI__.core.invoke("open_out"); } catch (e) { logLine(String(e)); }
