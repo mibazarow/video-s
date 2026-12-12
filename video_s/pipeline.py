@@ -120,6 +120,7 @@ class Pipeline:
         }
 
     def _step_probe(self, state):
+        print("stage:probe Проба исходника…", flush=True)
         probe_json = self.work_dir / "probe.json"
         if state.stage != "NEW" and probe_json.exists():
             return
@@ -135,6 +136,8 @@ class Pipeline:
         duration = facts.get("duration_s")
         if fps is None or duration is None or fps <= 0 or duration <= 0:
             raise PipelineError("probe returned no usable fps/duration")
+        print(f"stage:probe Проба: {facts.get('width')}×{facts.get('height')}, "
+              f"{fps:g} fps, {duration:.1f} с", flush=True)
         if state.stage == "NEW":
             state.transition("PROBE_READY", "probe ok", self.journal)
             state.save(self.work_dir)
@@ -142,17 +145,20 @@ class Pipeline:
     def _step_transcribe(self, state):
         source_json = self.work_dir / "transcript" / "source.json"
         if source_json.exists():
+            print("stage:transcribe Транскрипт: уже готов, проверяю…", flush=True)
             srt = self.work_dir / "transcript" / "source.srt"
             gate4 = gate4_transcript_sane(srt)
             state.record_gate(gate4, self.journal)
             state.save(self.work_dir)
             if not gate4.ok:
                 raise PipelineError(f"gate4 failed: {gate4.reason}")
+            print(f"stage:transcribe Транскрипт: {gate4.data.get('segments')} сегментов", flush=True)
             if state.stage == "PROBE_READY":
                 state.transition("TRANSCRIBED", "transcribe done", self.journal)
                 state.transition("TRANSCRIPT_REVIEW", "transcript ready", self.journal)
                 state.save(self.work_dir)
             return
+        print("stage:transcribe Транскрипт: whisper слушает запись, это самый долгий этап…", flush=True)
         facts = self.transcribe_fn(self.source, self.work_dir, terms_path=self.root / "terms.txt")
         self.journal.append("tool", tool="transcribe", segments=len(facts.get("segments", [])))
         srt = self.work_dir / "transcript" / "source.srt"
@@ -161,6 +167,7 @@ class Pipeline:
         state.save(self.work_dir)
         if not gate4.ok:
             raise PipelineError(f"gate4 failed: {gate4.reason}")
+        print(f"stage:transcribe Транскрипт: {gate4.data.get('segments')} сегментов", flush=True)
         if state.stage == "PROBE_READY":
             state.transition("TRANSCRIBED", "transcribe done", self.journal)
             state.transition("TRANSCRIPT_REVIEW", "transcript ready", self.journal)
@@ -174,8 +181,9 @@ class Pipeline:
             state.transition("TRANSCRIPT_APPROVED", "transcript approved", self.journal)
             state.save(self.work_dir)
             return
-        answer = self.answers("Транскрипт: оставить как есть? [да/нет]")
-        self.journal.append("human_answer", prompt="Транскрипт: оставить как есть? [да/нет]", answer=answer)
+        prompt = "Транскрипт готов: это расшифровка речи, по ней я строю блоки. Оставить как есть? [да/нет]"
+        answer = self.answers(prompt)
+        self.journal.append("human_answer", prompt=prompt, answer=answer)
         if not _is_yes(answer):
             state.save(self.work_dir)
             raise PipelineAborted(f"транскрипт не принят: {str(answer)[:300]}")
@@ -191,6 +199,7 @@ class Pipeline:
         storyboard_json = self.work_dir / "storyboard" / "storyboard.json"
         storyboard_md = self.work_dir / "storyboard" / "storyboard.md"
         if not storyboard_json.exists():
+            print("stage:storyboard Раскадровка: Qwen ищет повторы, дубли и оффтоп…", flush=True)
             segments = self._load_segments()
             duration_s = self._duration()
             fps = self._fps()
@@ -212,6 +221,7 @@ class Pipeline:
                 state.save(self.work_dir)
         if state.stage != "STORYBOARD":
             return
+        print("stage:storyboard Раскадровка: карта содержания и решения по блокам", flush=True)
         print(storyboard_md.read_text(encoding="utf-8"))
         if state.verify_approval("storyboard", storyboard_md):
             gate5 = gate5_storyboard_shown(storyboard_md, state.approvals["storyboard"]["sha256"])
@@ -222,8 +232,9 @@ class Pipeline:
             state.transition("STORYBOARD_APPROVED", "storyboard approved", self.journal)
             state.save(self.work_dir)
             return
-        answer = self.answers("Раскадровка верна? [да/нет]")
-        self.journal.append("human_answer", prompt="Раскадровка верна? [да/нет]", answer=answer)
+        prompt = "Раскадровка готова: блоки keep/cut/ask с цитатами. Всё верно? [да/нет]"
+        answer = self.answers(prompt)
+        self.journal.append("human_answer", prompt=prompt, answer=answer)
         if not _is_yes(answer):
             state.save(self.work_dir)
             raise PipelineAborted(f"раскадровка не принята: {str(answer)[:300]}")
@@ -243,6 +254,7 @@ class Pipeline:
                 raise PipelineError("storyboard changed after approval")
         plan_md = self.work_dir / "plan" / "plan.md"
         if not plan_md.exists():
+            print("stage:plan План: Qwen собирает вырезки из раскадровки…", flush=True)
             segments = self._load_segments()
             duration_s = self._duration()
             fps = self._fps()
@@ -256,6 +268,7 @@ class Pipeline:
         if state.stage != "PLAN_DRAFT":
             return
         plan_summary = self._parse_plan_md(plan_md)
+        print(f"stage:plan План: {plan_summary['cuts']} вырезок, удалено {plan_summary['removed_s']:.1f} с", flush=True)
         print(self._plan_summary(plan_md, plan_summary))
         if state.verify_approval("plan", plan_md):
             gate6 = gate6_plan_approved(plan_md, state.approvals["plan"]["sha256"])
@@ -266,8 +279,10 @@ class Pipeline:
             state.transition("PLAN_APPROVED", "plan approved", self.journal)
             state.save(self.work_dir)
             return
-        answer = self.answers("Резать? [да/нет]")
-        self.journal.append("human_answer", prompt="Резать? [да/нет]", answer=answer)
+        prompt = (f"План готов: {plan_summary['cuts']} вырезок, удалено "
+                  f"{plan_summary['removed_s']:.1f} с. Резать? [да/нет]")
+        answer = self.answers(prompt)
+        self.journal.append("human_answer", prompt=prompt, answer=answer)
         if not _is_yes(answer):
             state.save(self.work_dir)
             raise PipelineAborted(f"план не принят: {str(answer)[:300]}")

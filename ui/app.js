@@ -35,10 +35,63 @@ function setRunning(value) {
   syncControls();
 }
 
+function startIndeterminate() {
+  el("bar").parentElement.classList.add("indeterminate");
+  el("pct").textContent = "…";
+}
+
+function stopIndeterminate() {
+  el("bar").parentElement.classList.remove("indeterminate");
+}
+
 function setProgress(percent) {
+  stopIndeterminate();
   const p = Math.max(0, Math.min(100, Number(percent) || 0));
   el("bar").style.transform = "scaleX(" + p / 100 + ")";
   el("pct").textContent = p + "%";
+}
+
+const STAGES = ["probe", "transcribe", "storyboard", "plan", "assembly"];
+const STAGE_ALIAS = { cut: "assembly", render: "assembly", subtitles: "assembly", gates: "assembly" };
+let stageIndex = -1;
+
+function stageNodes() {
+  return [...el("steps").querySelectorAll("li")];
+}
+
+function resetStages() {
+  stageIndex = -1;
+  stageNodes().forEach((li) => { li.className = ""; });
+}
+
+function setStage(name, text) {
+  const key = STAGE_ALIAS[name] || name;
+  const index = STAGES.indexOf(key);
+  if (index < 0) return;
+  stageIndex = Math.max(stageIndex, index);
+  stageNodes().forEach((li, i) => {
+    li.classList.remove("err");
+    li.classList.toggle("done", i < stageIndex);
+    li.classList.toggle("active", i === stageIndex);
+  });
+  if (text) el("state-text").textContent = text;
+}
+
+function finishStages() {
+  stageIndex = STAGES.length;
+  stageNodes().forEach((li) => {
+    li.classList.remove("active", "err");
+    li.classList.add("done");
+  });
+}
+
+function failStages() {
+  stageNodes().forEach((li, i) => {
+    if (i === stageIndex) {
+      li.classList.remove("active", "done");
+      li.classList.add("err");
+    }
+  });
 }
 
 function logLine(text) {
@@ -68,7 +121,41 @@ function showFinal(path) {
 function hideQuestion() {
   pendingQuestion = null;
   el("answer-text").value = "";
+  el("chat").innerHTML = "";
+  el("chat").classList.add("hidden");
   el("question").classList.add("hidden");
+}
+
+function addChat(role, text) {
+  const chat = el("chat");
+  chat.classList.remove("hidden");
+  const msg = document.createElement("div");
+  msg.className = "msg " + role;
+  msg.textContent = text;
+  chat.appendChild(msg);
+  chat.scrollTop = chat.scrollHeight;
+}
+
+let typingEl = null;
+
+function setChatPending(on) {
+  el("answer-text").disabled = on;
+  el("send-answer").disabled = on;
+  el("yes").disabled = on;
+  el("no").disabled = on;
+  if (on) {
+    if (!typingEl) {
+      typingEl = document.createElement("div");
+      typingEl.className = "msg agent typing";
+      typingEl.textContent = "агент печатает…";
+      el("chat").classList.remove("hidden");
+      el("chat").appendChild(typingEl);
+      el("chat").scrollTop = el("chat").scrollHeight;
+    }
+  } else if (typingEl) {
+    typingEl.remove();
+    typingEl = null;
+  }
 }
 
 function openList() {
@@ -147,6 +234,7 @@ async function loadStatus() {
       el("state-text").textContent = status.error;
     } else if (status.final) {
       setRunning(false);
+      finishStages();
       setStatus("готово", "ok");
       el("state-text").textContent = "Готово. Финал в OUT.";
       showFinal(status.final);
@@ -166,16 +254,16 @@ async function answer(value) {
   const text = String(value || "").trim();
   if (!text) return;
   answering = true;
+  addChat("user", text);
+  el("answer-text").value = "";
   try {
     await api("/api/answer", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ answer: text }),
     });
-    hideQuestion();
-    logLine("> " + text);
   } catch (e) {
-    logLine("Не удалось ответить: " + e.message);
+    addChat("agent", "Не удалось отправить: " + e.message);
   } finally {
     answering = false;
   }
@@ -212,10 +300,15 @@ function handleEvent(event) {
       el("log").textContent = "";
       el("final").classList.add("hidden");
       hideQuestion();
+      resetStages();
       setProgress(0);
+      startIndeterminate();
       setRunning(true);
       setStatus("монтаж идёт", "busy");
       el("state-text").textContent = "Идёт монтаж: " + event.source;
+      break;
+    case "stage":
+      setStage(event.stage, event.text);
       break;    case "log":
       logLine(event.line);
       break;
@@ -226,6 +319,10 @@ function handleEvent(event) {
       pendingQuestion = event;
       el("qtext").textContent = event.prompt;
       el("answer-text").value = "";
+      el("chat").innerHTML = "";
+      el("chat").classList.add("hidden");
+      typingEl = null;
+      setChatPending(false);
       el("question").classList.remove("hidden");
       setStatus("нужен ответ", "busy");
       el("state-text").textContent = "Ждёт ответа.";
@@ -234,13 +331,22 @@ function handleEvent(event) {
         el("question").scrollIntoView({ behavior: "smooth", block: "nearest" });
       });
       break;
+    case "chat":
+      setChatPending(false);
+      addChat("agent", event.text);
+      break;
+    case "chat_pending":
+      setChatPending(Boolean(event.on));
+      break;
     case "answer":
+      setChatPending(false);
       hideQuestion();
       setStatus("монтаж идёт", "busy");
       el("state-text").textContent = "Монтаж идёт.";
       break;
     case "done":
       setRunning(false);
+      finishStages();
       setStatus("готово", "ok");
       el("state-text").textContent = "Готово. Финал в OUT.";
       showFinal(event.final);
@@ -249,6 +355,8 @@ function handleEvent(event) {
       break;
     case "aborted":
       setRunning(false);
+      failStages();
+      stopIndeterminate();
       hideQuestion();
       setStatus("остановлено", "err");
       el("state-text").textContent = event.message;
@@ -257,6 +365,8 @@ function handleEvent(event) {
       break;
     case "error":
       setRunning(false);
+      failStages();
+      stopIndeterminate();
       setStatus("ошибка", "err");
       el("state-text").textContent = event.message;
       logLine("ОШИБКА: " + event.message);

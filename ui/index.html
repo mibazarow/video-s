@@ -63,6 +63,13 @@
             <span id="pct">0%</span>
           </div>
           <div class="bar" aria-hidden="true"><div id="bar"></div></div>
+          <ol class="steps" id="steps" aria-label="Этапы монтажа">
+            <li data-step="probe"><span class="num">1</span>Проба</li>
+            <li data-step="transcribe"><span class="num">2</span>Транскрипт</li>
+            <li data-step="storyboard"><span class="num">3</span>Раскадровка</li>
+            <li data-step="plan"><span class="num">4</span>План</li>
+            <li data-step="assembly"><span class="num">5</span>Сборка</li>
+          </ol>
           <p class="muted state" id="state-text">Ожидание.</p>
         </article>
 
@@ -72,6 +79,7 @@
             <span class="badge">нужен ответ</span>
           </div>
           <p id="qtext"></p>
+          <div class="chat hidden" id="chat" aria-live="polite"></div>
           <form class="answer-form" id="answer-form">
             <input id="answer-text" type="text" maxlength="2000" autocomplete="off"
                    placeholder="Что поправить…" aria-label="Ответ агента">
@@ -81,7 +89,7 @@
             <button type="button" id="yes">Да</button>
             <button type="button" class="secondary" id="no">Нет</button>
           </div>
-          <p class="hint">«Да» — принять этап. «Нет» или текст — остановить, чтобы поправить.</p>
+          <p class="hint">«Да» — принять. Не понял вопрос — спроси словами, агент объяснит и повторит. «Нет» или правка — остановит этап.</p>
         </article>
 
         <article class="panel final hidden" id="final" tabindex="-1" aria-labelledby="f-title">

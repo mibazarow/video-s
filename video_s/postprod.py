@@ -87,6 +87,7 @@ def run(source, root, offset=3, remove_silence=True, remove_coughs=True,
     if state.stage != "PLAN_APPROVED":
         raise RuntimeError(f"state is {state.stage}, need PLAN_APPROVED")
     out = root / "OUT"
+    print("stage:cut Сборка: считаю вырезки плана, паузы и кашель…", flush=True)
     plan_cuts = parse_plan_frames(plan)
     print("postprod: plan cuts", len(plan_cuts), flush=True)
     facts = probe_source(source, work)
@@ -127,11 +128,13 @@ def run(source, root, offset=3, remove_silence=True, remove_coughs=True,
     kept = build_kept_ranges(cuts, source_end, offset=offset)
     expected = sum(b - a for a, b in kept)
     print(f"postprod: kept {len(kept)} ranges, {expected} frames / {expected / fps:.2f}s", flush=True)
+    print("stage:render Сборка: ffmpeg режет и кодирует H.264…", flush=True)
     print("postprod: ffmpeg H.264 render...", flush=True)
     final = render_h264(source, kept, out / "video-final.mp4", fps,
                         work / "render" / "select.filter", work / "logs" / "render.log")
     final_facts = probe_source(Path(final["path"]), work / "render" / "probe")
     actual = int(round(float(final_facts["duration_s"]) * fps))
+    print("stage:subtitles Сборка: второй проход whisper по финалу…", flush=True)
     subs = make_subtitles(final["path"], work / "subtitles", terms_path=root / "terms.txt")
     timeline_items = []
     pos = 0
@@ -139,6 +142,7 @@ def run(source, root, offset=3, remove_silence=True, remove_coughs=True,
         span = b - a
         timeline_items.append((pos, pos + span))
         pos += span
+    print("stage:gates Сборка: проверяю таймлайн, края, полосы и субтитры…", flush=True)
     gates = {
         "7": gate7_timeline(timeline_items, expected),
         "8": gate8_edges(plan_cuts, source_end, fps),

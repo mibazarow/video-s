@@ -6,8 +6,10 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from video_s import dialog
 from video_s.app import run as run_app
 from video_s.config import Config
+from video_s.llm import LLMClient, qwen4_config
 from video_s.pipeline import PipelineAborted
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -56,6 +58,12 @@ class LineWriter:
         line = line.rstrip()
         if not line:
             return
+        if line.startswith("stage:"):
+            name, _, text = line[len("stage:"):].strip().partition(" ")
+            self.bus.emit({"type": "stage", "stage": name, "text": text.strip()})
+            if text.strip():
+                self.bus.emit({"type": "log", "line": text.strip()})
+            return
         self.bus.emit({"type": "log", "line": line})
         if line.startswith("render:"):
             digits = "".join(c for c in line.split(":", 1)[1] if c.isdigit())
@@ -64,12 +72,17 @@ class LineWriter:
 
 
 class ServerApp:
-    def __init__(self, config=None, run_job=None):
+    def __init__(self, config=None, run_job=None, llm=None, chat_fn=None):
         self.config = config or Config.load()
         self.run_job = run_job or self._run
         self.bus = EventBus()
         self._answers = queue.Queue()
         self._lock = threading.Lock()
+        self._chat_lock = threading.Lock()
+        self._chat_busy = False
+        self._pending_question = None
+        self.llm = llm
+        self.chat_fn = chat_fn or dialog.decide
         self._qid = 0
         self.running = False
         self.source = None
@@ -120,21 +133,64 @@ class ServerApp:
     def ask(self, prompt):
         self._qid += 1
         qid = self._qid
+        with self._lock:
+            self._pending_question = prompt
         self.bus.emit({"type": "question", "id": qid, "prompt": prompt})
         try:
             answer = self._answers.get(timeout=ANSWER_TIMEOUT_S)
         except queue.Empty:
             raise RuntimeError("нет ответа от человека")
+        finally:
+            with self._lock:
+                self._pending_question = None
         self.bus.emit({"type": "answer", "id": qid, "answer": answer})
         return answer
 
-    def answer(self, answer):
-        answer = str(answer).strip()[:2000]
-        if not answer:
+    def _get_llm(self):
+        if self.llm is None:
+            self.llm = LLMClient(qwen4_config(self.config.llm_base, self.config.llm_model, vision=False))
+        return self.llm
+
+    def _chat(self, message, question):
+        self.bus.emit({"type": "chat_pending", "on": True})
+        try:
+            work = Path(self.config.root).expanduser() / "work" / Path(self.source).stem
+            context = dialog.build_context(work, question, self.brief)
+            action, text = self.chat_fn(message, question, context, self._get_llm())
+            if action == "answer":
+                self._answers.put(text)
+            else:
+                self.bus.emit({"type": "chat", "role": "agent", "text": text})
+        except Exception as e:
+            self.bus.emit({"type": "chat", "role": "agent",
+                           "text": f"Не смог ответить: {e}. Напиши «да», «нет» или что поправить."})
+        finally:
+            with self._chat_lock:
+                self._chat_busy = False
+            self.bus.emit({"type": "chat_pending", "on": False})
+
+    def answer(self, message):
+        message = str(message).strip()[:2000]
+        if not message:
             raise ValueError("пустой ответ")
-        if not self.running:
-            raise RuntimeError("нет активного монтажа")
-        self._answers.put(answer)
+        with self._lock:
+            if not self.running:
+                raise RuntimeError("нет активного монтажа")
+            question = self._pending_question
+        if not question:
+            raise RuntimeError("агент не ждёт ответа")
+        low = message.lower().strip(" .!?")
+        with self._chat_lock:
+            if self._chat_busy:
+                raise RuntimeError("агент ещё отвечает")
+            if low in ("да", "д", "yes", "y"):
+                self._answers.put("да")
+                return
+            if low in ("нет", "н", "no", "n"):
+                self._answers.put("нет")
+                return
+            self._chat_busy = True
+        threading.Thread(target=self._chat, args=(message, question), daemon=True).start()
 
     def sources(self):
         root = Path(self.config.root).expanduser()

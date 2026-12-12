@@ -359,12 +359,60 @@ button:disabled:active { transform: none; }
   transition: transform 0.3s ease;
 }
 
+.bar.indeterminate #bar {
+  width: 36%;
+  transform: translateX(-110%);
+  animation: slide 1.5s ease-in-out infinite;
+}
+
+@keyframes slide {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(290%); }
+}
+
 #pct {
   font-variant-numeric: tabular-nums;
   font-weight: 600;
   color: var(--text);
   font-size: 12px;
 }
+
+.steps {
+  list-style: none;
+  margin: 12px 0 12px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.steps li {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.steps .num {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--border-strong);
+  border-radius: 50%;
+  background: var(--log-bg);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.steps li.active { color: var(--text); font-weight: 600; }
+.steps li.active .num { background: var(--accent); border-color: var(--accent); color: #fff8f1; }
+.steps li.done { color: var(--text); }
+.steps li.done .num { background: var(--ok-soft); border-color: var(--ok); color: var(--ok); }
+.steps li.err { color: var(--err); }
+.steps li.err .num { background: #f7e3e1; border-color: var(--err); color: var(--err); }
 
 .state {
   margin: 0;
@@ -390,6 +438,49 @@ button:disabled:active { transform: none; }
   font-size: 14.5px;
   line-height: 1.5;
   text-wrap: pretty;
+}
+
+.chat {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  max-height: 220px;
+  overflow: auto;
+  margin: 10px 0 2px;
+  padding: 2px;
+  overscroll-behavior: contain;
+}
+
+.msg {
+  max-width: 94%;
+  padding: 8px 10px;
+  border-radius: 12px;
+  font-size: 13px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+
+.msg.user {
+  align-self: flex-end;
+  background: var(--accent);
+  color: #fff8f1;
+  border-bottom-right-radius: 4px;
+}
+
+.msg.agent {
+  align-self: flex-start;
+  background: #f7eddf;
+  border: 1px solid var(--border);
+  border-bottom-left-radius: 4px;
+}
+
+.msg.typing {
+  background: transparent;
+  border-color: transparent;
+  color: var(--muted);
+  font-style: italic;
 }
 
 .answer-form { display: flex; gap: 8px; margin-top: 12px; }
