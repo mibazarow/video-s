@@ -4,6 +4,8 @@ import subprocess
 import wave
 from pathlib import Path
 
+from video_s.silence_plan import merge_cuts
+
 FFMPEG = "/opt/homebrew/bin/ffmpeg"
 TIMEOUT_S = 600
 FRAME_S = 0.02
@@ -126,8 +128,56 @@ def detect_wav(wav_path, cut_score=SCORE_CUT):
             "median_rms": round(median_rms, 4), "median_zcr": round(median_zcr, 4)}
 
 
-def detect_coughs(source, work_dir, cut_score=SCORE_CUT):
+def gap_noise_cuts(wav_path, segments, zcr_min=0.25, rms_min=0.02, min_dur=0.08,
+                   max_dur=0.8, margin=0.08):
+    samples, rate = read_wav(wav_path)
+    frame_len = max(1, int(rate * FRAME_S))
+    hop = max(1, int(rate * HOP_S))
+    cuts = []
+    for prev, nxt in zip(segments, segments[1:]):
+        start, end = float(prev["end"]), float(nxt["start"])
+        if end - start < min_dur:
+            continue
+        flagged = []
+        for st in range(int(start * rate), int(end * rate) - frame_len + 1, hop):
+            chunk = samples[st:st + frame_len]
+            if not chunk:
+                continue
+            rms = math.sqrt(sum(x * x for x in chunk) / len(chunk)) / 32768.0
+            prev_sample = 0
+            crossings = 0
+            for x in chunk:
+                if (x >= 0) != (prev_sample >= 0):
+                    crossings += 1
+                prev_sample = x
+            zcr = crossings / max(1, len(chunk) - 1)
+            if rms >= rms_min and zcr >= zcr_min:
+                flagged.append(st / rate)
+        groups = []
+        for t in flagged:
+            if groups and t - groups[-1][-1] <= 2 * HOP_S:
+                groups[-1].append(t)
+            else:
+                groups.append([t])
+        for group in groups:
+            g_start = group[0]
+            g_end = group[-1] + frame_len / rate
+            duration = g_end - g_start
+            if min_dur <= duration <= max_dur:
+                cuts.append((max(start, g_start - margin), min(end, g_end + margin)))
+    return merge_cuts(cuts)
+
+
+def detect_coughs(source, work_dir, segments=None, cut_score=SCORE_CUT):
     wav = ensure_wav(source, work_dir)
     result = detect_wav(wav, cut_score=cut_score)
+    gap_cuts = gap_noise_cuts(wav, segments) if segments else []
+    candidates = list(result["candidates"])
+    for a, b in gap_cuts:
+        candidates.append({"start": round(a, 3), "end": round(b, 3),
+                           "duration": round(b - a, 3), "kind": "gap_noise"})
+    result["candidates"] = candidates
+    result["gap_cuts"] = gap_cuts
+    result["cuts"] = merge_cuts(result["cuts"] + gap_cuts)
     result["wav"] = str(wav)
     return result

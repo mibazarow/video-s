@@ -7,7 +7,7 @@ import wave
 from pathlib import Path
 
 from video_s.noise_plan import expand_cuts, marker_cuts
-from video_s.tools.noise import detect_wav
+from video_s.tools.noise import detect_wav, gap_noise_cuts
 
 
 def write_test_wav(path, rate=16000):
@@ -78,3 +78,29 @@ class TestMarkerCuts(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestGapNoise(unittest.TestCase):
+    def test_noise_in_gap_is_cut(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "gap.wav"
+            write_test_wav(path)
+            segments = [{"start": 0.5, "end": 1.5}, {"start": 1.85, "end": 2.85}]
+            cuts = gap_noise_cuts(path, segments)
+        self.assertTrue(cuts)
+        self.assertTrue(any(a <= 1.5 and b >= 1.85 for a, b in cuts))
+
+    def test_tone_gap_is_not_cut(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "tone.wav"
+            samples = array.array("h")
+            for i in range(16000 * 3):
+                amp = 0.15 if i < 16000 or i >= 32000 else 0.0
+                samples.append(int(32767 * amp * math.sin(2 * math.pi * 200 * i / 16000)))
+            with wave.open(str(path), "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(16000)
+                w.writeframes(samples.tobytes())
+            cuts = gap_noise_cuts(path, [{"start": 0, "end": 1}, {"start": 2, "end": 3}])
+        self.assertEqual(cuts, [])

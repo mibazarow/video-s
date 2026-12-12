@@ -242,7 +242,7 @@ def run(source, root, offset=3, remove_silence=True, remove_coughs=True,
                   "silence_count": sil["count"], "silence_total_s": sil["total_s"],
                   "keep_default": keep_default, "keep_logical": keep_logical}
     if remove_coughs:
-        noise = detect_coughs(source, work)
+        noise = detect_coughs(source, work, segments=segments)
         cough_cuts = expand_cuts(merge_cuts(noise["cuts"] + marker_cuts(segments or [])), duration_s)
         cuts = merge_cuts(cuts + cuts_to_frames(cough_cuts, fps))
         coughs = {"count": len(cough_cuts), "total_s": sum(b - a for a, b in cough_cuts),
