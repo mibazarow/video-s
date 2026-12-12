@@ -173,7 +173,7 @@ def content_map(segments, llm, brief=""):
 
 
 def resolve_asks(blocks, segments, llm, map_data, brief=""):
-    """Resolve ask blocks with whole-video context. Failure keeps the block."""
+    """Decide ask blocks with whole-video context. Failure keeps the block."""
     system = _load_prompt("resolve_ask.md")
     context = _context_text(map_data)
     seg_by_id = {s["id"]: s for s in segments}

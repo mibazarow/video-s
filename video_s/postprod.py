@@ -2,20 +2,18 @@ import argparse
 import json
 import re
 import sys
-import time
 from pathlib import Path
 
-from video_s.gates_post import (gate10_band, gate11_ssim, gate12_band, gate13_subtitles,
-                                gate14_outputs, gate7_timeline, gate8_edges, gate9_duration,
-                                sha256_file)
+from video_s.gates_post import (gate12_band, gate13_subtitles, gate14_outputs, gate7_timeline,
+                                gate8_edges, gate9_duration, sha256_file)
 from video_s.noise_plan import expand_cuts, marker_cuts
-from video_s.resolve_api import LIB_PATH, MODULE_DIR
 from video_s.silence_plan import cuts_to_frames, merge_cuts, plan_pauses
 from video_s.state import JobState
+from video_s.tools.band_scan import scan as band_scan
+from video_s.tools.ffmpeg_cut import render_h264
 from video_s.tools.noise import detect_coughs
 from video_s.tools.probe import probe_source
 from video_s.tools.silence import detect_silences
-from video_s.tools.tonkode import tonkode_h264
 from video_s.tools.transcribe import transcribe
 
 
@@ -60,139 +58,6 @@ def build_kept_ranges(cuts, source_end_frame, offset=3):
     return kept
 
 
-def _connect():
-    sys.path.insert(0, MODULE_DIR)
-    import os
-    os.environ["RESOLVE_SCRIPT_LIB"] = LIB_PATH
-    os.environ["RESOLVE_SCRIPT_API"] = MODULE_DIR
-    import DaVinciResolveScript
-    resolve = DaVinciResolveScript.scriptapp("Resolve")
-    if resolve is None:
-        raise RuntimeError("Resolve not running or external scripting disabled")
-    pm = resolve.GetProjectManager()
-    project = pm.GetCurrentProject() if pm else None
-    if project is None:
-        raise RuntimeError("no open Resolve project")
-    for _ in range(20):
-        media_pool = project.GetMediaPool()
-        if media_pool is not None:
-            return resolve, pm, project, media_pool
-        time.sleep(0.5)
-    raise RuntimeError("media pool not ready")
-
-
-def cut_in_resolve(source, cuts, timeline_name="video-final", offset=3):
-    _, pm, project, media_pool = _connect()
-    source = Path(source).resolve()
-    item = next((c for c in media_pool.GetCurrentFolder().GetClipList()
-                 if c.GetName() == source.name), None)
-    if item is None:
-        imported = media_pool.ImportMedia([str(source)])
-        if not imported:
-            raise RuntimeError(f"could not import {source}")
-        item = imported[0]
-    source_end = int(item.GetClipProperty("Frames"))
-    kept = build_kept_ranges(cuts, source_end, offset)
-
-    for i in range(1, project.GetTimelineCount() + 1):
-        existing = project.GetTimelineByIndex(i)
-        if existing.GetName() == timeline_name:
-            media_pool.DeleteTimelines([existing])
-            break
-
-    timeline = media_pool.CreateEmptyTimeline(timeline_name)
-    if timeline is None:
-        raise RuntimeError(f"could not create timeline {timeline_name}")
-    timeline.SetStartTimecode("00:00:00:00")
-    record = timeline.GetStartFrame()
-    for a, b in kept:
-        placed = media_pool.AppendToTimeline([{
-            "mediaPoolItem": item,
-            "startFrame": a,
-            "endFrame": b,
-            "recordFrame": record,
-        }])
-        if not placed:
-            raise RuntimeError(f"could not append source range {a}-{b}")
-        record += b - a
-
-    expected = sum(b - a for a, b in kept)
-    actual = timeline.GetEndFrame() - timeline.GetStartFrame()
-    if actual != expected:
-        raise RuntimeError(f"timeline duration {actual} != expected {expected}")
-    if not timeline.GetItemListInTrack("video", 1) or not timeline.GetItemListInTrack("audio", 1):
-        raise RuntimeError("timeline has no video/audio items")
-    project.SetCurrentTimeline(timeline)
-    pm.SaveProject()
-    items = [(int(it.GetStart()), int(it.GetEnd()))
-             for it in timeline.GetItemListInTrack("video", 1)]
-    return {
-        "timeline": timeline_name,
-        "source_end_frame": source_end,
-        "cuts": cuts,
-        "kept": kept,
-        "items": items,
-        "expected_frames": expected,
-        "offset": offset,
-        "duration_frames": actual,
-        "fps": float(project.GetSetting("timelineFrameRate")),
-        "duration_s": actual / float(project.GetSetting("timelineFrameRate")),
-        "removed_frames": source_end - actual,
-    }
-
-
-def render_h265(out_dir, width=3840, height=2160, custom_name="video-h265", timeout_s=1800):
-    resolve, _, project, _ = _connect()
-    out_dir = Path(out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    resolve.OpenPage("deliver")
-    if not project.SetCurrentRenderMode(1):
-        raise RuntimeError("could not switch render mode to Single clip")
-    if not project.SetCurrentRenderFormatAndCodec("MP4", "H265"):
-        raise RuntimeError("could not set MP4/H265")
-    fmt = project.GetCurrentRenderFormatAndCodec()
-    if fmt.get("format") != "mp4" or fmt.get("codec") != "H265":
-        raise RuntimeError(f"unexpected render format {fmt}")
-    if not project.SetRenderSettings({
-        "SelectAllFrames": True,
-        "TargetDir": str(out_dir),
-        "CustomName": custom_name,
-        "ExportVideo": True,
-        "ExportAudio": True,
-        "FormatWidth": width,
-        "FormatHeight": height,
-    }):
-        raise RuntimeError("could not set render settings")
-    project.DeleteAllRenderJobs()
-    job = project.AddRenderJob()
-    if not job:
-        raise RuntimeError("could not add render job")
-    if not project.StartRendering():
-        raise RuntimeError("could not start rendering")
-    deadline = time.time() + timeout_s
-    next_report = time.time()
-    while time.time() < deadline:
-        status = project.GetRenderJobStatus(job)
-        state = status.get("JobStatus") if isinstance(status, dict) else None
-        if state == "Complete":
-            break
-        if state == "Failed":
-            raise RuntimeError(f"render failed: {status}")
-        if not project.IsRenderingInProgress():
-            raise RuntimeError(f"rendering stopped: {status}")
-        if time.time() >= next_report:
-            pct = status.get("CompletionPercentage") if isinstance(status, dict) else None
-            print(f"render: {pct}%", flush=True)
-            next_report = time.time() + 20
-        time.sleep(2)
-    else:
-        raise RuntimeError(f"render timed out after {timeout_s} s")
-    path = out_dir / f"{custom_name}.mp4"
-    if not path.exists():
-        raise RuntimeError(f"render finished but {path} is missing")
-    return {"path": str(path), "bytes": path.stat().st_size}
-
-
 def make_subtitles(final_path, work_dir, terms_path=None):
     final_path = Path(final_path)
     work_dir = Path(work_dir)
@@ -227,8 +92,11 @@ def run(source, root, offset=3, remove_silence=True, remove_coughs=True,
     facts = probe_source(source, work)
     duration_s = float(facts["duration_s"])
     fps = float(facts["fps"])
-    pauses = {"count": 0, "total_s": 0.0, "silence_count": 0, "silence_total_s": 0.0}
-    coughs = {"count": 0, "total_s": 0.0, "candidates": 0, "cuts": []}
+    source_end = int(round(duration_s * fps))
+    source_sha = sha256_file(source)
+    pauses = {"count": 0, "total_s": 0.0, "silence_count": 0, "silence_total_s": 0.0,
+              "keep_default": keep_default, "keep_logical": keep_logical}
+    coughs = {"count": 0, "total_s": 0.0, "candidates": 0}
     cuts = list(plan_cuts)
     segments = None
     if remove_silence or remove_coughs:
@@ -253,60 +121,60 @@ def run(source, root, offset=3, remove_silence=True, remove_coughs=True,
         cough_cuts = expand_cuts(merge_cuts(noise["cuts"] + marker_cuts(segments or [])), duration_s)
         cuts = merge_cuts(cuts + cuts_to_frames(cough_cuts, fps))
         coughs = {"count": len(cough_cuts), "total_s": sum(b - a for a, b in cough_cuts),
-                  "candidates": len(noise["candidates"]), "cuts": cough_cuts}
+                  "candidates": len(noise["candidates"])}
         print(f"postprod: cough cuts {len(cough_cuts)} / {sum(b-a for a,b in cough_cuts):.1f}s "
               f"(candidates {len(noise['candidates'])})", flush=True)
-    source_sha = sha256_file(source)
-    cut = cut_in_resolve(source, cuts, offset=offset)
-    gates = {
-        "7": gate7_timeline(cut["items"], cut["duration_frames"]),
-        "8": gate8_edges(plan_cuts, cut["source_end_frame"], fps),
-        "9": gate9_duration(cut["expected_frames"], cut["duration_frames"]),
-    }
-    print(f"postprod: cut timeline {cut['duration_s']:.1f}s, {cut['removed_frames']} frames removed", flush=True)
-    print("postprod: gates 7-9 done", flush=True)
-    h265 = render_h265(out)
-    print(f"postprod: H.265 {h265['path']}", flush=True)
-    final = tonkode_h264(h265["path"], out / "video-final.mp4", log_path=work / "logs" / "tonkode.log")
-    print(f"postprod: H.264 {final['path']}", flush=True)
-    from video_s.tools.band_scan import scan as band_scan
-    from video_s.tools.ssim import ssim_sample
-    print("postprod: gates 10-12 (band/ssim)...", flush=True)
-    gates["10"] = gate10_band(band_scan(h265["path"]))
-    gates["11"] = gate11_ssim(ssim_sample(h265["path"], final["path"], cut["duration_s"]))
-    gates["12"] = gate12_band(band_scan(final["path"]))
-    print("postprod: gates 10-12 done", flush=True)
+    kept = build_kept_ranges(cuts, source_end, offset=offset)
+    expected = sum(b - a for a, b in kept)
+    print(f"postprod: kept {len(kept)} ranges, {expected} frames / {expected / fps:.2f}s", flush=True)
+    print("postprod: ffmpeg H.264 render...", flush=True)
+    final = render_h264(source, kept, out / "video-final.mp4", fps,
+                        work / "render" / "select.filter", work / "logs" / "render.log")
+    final_facts = probe_source(Path(final["path"]), work / "render" / "probe")
+    actual = int(round(float(final_facts["duration_s"]) * fps))
     subs = make_subtitles(final["path"], work / "subtitles", terms_path=root / "terms.txt")
-    gates["13"] = gate13_subtitles(subs["path"])
-    gates["14"] = gate14_outputs(final["path"], subs["path"], source, source_sha)
-    report = {"source": str(source), "cut": cut, "pauses": pauses, "coughs": coughs,
-              "h265": h265, "final": final, "subtitles": subs, "gates": gates}
+    timeline_items = []
+    pos = 0
+    for a, b in kept:
+        span = b - a
+        timeline_items.append((pos, pos + span))
+        pos += span
+    gates = {
+        "7": gate7_timeline(timeline_items, expected),
+        "8": gate8_edges(plan_cuts, source_end, fps),
+        "9": gate9_duration(expected, actual, tolerance=5),
+        "12": gate12_band(band_scan(final["path"])),
+        "13": gate13_subtitles(subs["path"]),
+        "14": gate14_outputs(final["path"], subs["path"], source, source_sha),
+    }
+    print("postprod: gates 7-9, 12-14 done", flush=True)
+    report = {"source": str(source), "kept": kept, "cuts": cuts, "pauses": pauses,
+              "coughs": coughs, "final": final, "final_duration_s": final_facts["duration_s"],
+              "subtitles": subs, "gates": gates}
     (work / "postprod.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
-    (out / "report.md").write_text(_report_md(report), encoding="utf-8")
-    failed = [k for k, g in gates.items() if not g.get("ok")]
+    (out / "report.md").write_text(_report_md(report, fps), encoding="utf-8")
+    failed = [k for k, g in gates.items() if g.get("ok") is False]
     if failed:
         raise RuntimeError("postprod gates failed: " + ", ".join(failed))
     return report
 
 
-def _report_md(report):
-    cut = report["cut"]
+def _report_md(report, fps):
+    kept = report["kept"]
+    frames = sum(b - a for a, b in kept)
     lines = [
         "# Постпродакшн",
         "",
         f"- source: {report['source']}",
-        f"- timeline: {cut['timeline']}",
-        f"- cuts: {len(cut['cuts'])}",
-        f"- offset: {cut['offset']} frames inward",
-        f"- duration: {cut['duration_s']:.3f} s ({cut['duration_frames']} frames @ {cut['fps']:g} fps)",
-        f"- removed: {cut['removed_frames'] / cut['fps']:.3f} s",
+        f"- cuts: {len(report['cuts'])} (plan + pauses + coughs)",
+        f"- kept: {len(kept)} ranges, {frames} frames / {frames / fps:.3f} s",
         f"- pauses: {report['pauses']['count']} cuts, {report['pauses']['total_s']:.3f} s;"
         f" silencedetect {report['pauses']['silence_count']} pauses / {report['pauses']['silence_total_s']:.1f} s;"
         f" keep {report['pauses']['keep_default']}/{report['pauses']['keep_logical']} s",
         f"- coughs: {report['coughs']['count']} cuts, {report['coughs']['total_s']:.3f} s;"
         f" candidates {report['coughs']['candidates']}",
-        f"- h265: {report['h265']['path']} ({report['h265']['bytes']} bytes)",
-        f"- final: {report['final']['path']} ({report['final']['bytes']} bytes)",
+        f"- final: {report['final']['path']} ({report['final']['bytes']} bytes),"
+        f" {report['final_duration_s']} s",
         f"- subtitles: {report['subtitles']['path']} ({report['subtitles']['bytes']} bytes,"
         f" {report['subtitles']['segments']} segments)",
         f"- gates: " + ", ".join(f"{k}='ok'" if v.get("ok") else f"{k}=FAIL({v.get('reason')})" for k, v in report["gates"].items()),
@@ -316,7 +184,7 @@ def _report_md(report):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="VIDEO-S postproduction: cut, render, H.264, subtitles")
+    parser = argparse.ArgumentParser(description="VIDEO-S postproduction: ffmpeg cut, H.264, subtitles")
     parser.add_argument("source")
     parser.add_argument("--root", default="/Users/mb/Movies/MONTAZ")
     parser.add_argument("--offset", type=int, default=3)

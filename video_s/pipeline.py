@@ -1,20 +1,15 @@
 import json
-import re
 from pathlib import Path
 
 from video_s import planner
 from video_s.context import ContextProfile
 from video_s.gates import (
-    GateResult,
     gate1_one_source,
-    gate2_resolve_ready,
-    gate3_fps_before_timeline,
     gate4_transcript_sane,
     gate5_storyboard_shown,
     gate6_plan_approved,
 )
 from video_s.journal import Journal
-from video_s.resolve_api import probe_resolve
 from video_s.state import JobState
 from video_s.tools.probe import probe_source
 from video_s.tools.transcribe import transcribe
@@ -33,26 +28,13 @@ def _is_yes(answer):
     return str(answer).strip().lower() in ("да", "д", "yes", "y")
 
 
-def _parse_project_fps(reason):
-    if not reason:
-        return None
-    m = re.search(r"fps=([\d.]+)", str(reason))
-    if not m:
-        return None
-    try:
-        return float(m.group(1))
-    except ValueError:
-        return None
-
-
 class Pipeline:
-    def __init__(self, root, source, work_dir, resolve_probe=probe_resolve,
+    def __init__(self, root, source, work_dir,
                  transcribe_fn=transcribe, storyboard_fn=None, plan_fn=None,
                  llm=None, profile=None, answers=None, vision_sensor=None, brief=""):
         self.root = Path(root)
         self.source = Path(source)
         self.work_dir = Path(work_dir)
-        self.resolve_probe = resolve_probe
         self.transcribe_fn = transcribe_fn
         self.llm = llm
         self.profile = profile or ContextProfile()
@@ -151,24 +133,8 @@ class Pipeline:
         probe_json.write_text(json.dumps(facts, ensure_ascii=False, indent=2), encoding="utf-8")
         fps = facts.get("fps")
         duration = facts.get("duration_s")
-        if fps is None or duration is None:
-            raise PipelineError("probe returned no fps/duration")
-        gate2 = gate2_resolve_ready(self.source, fps, self.resolve_probe)
-        state.record_gate(gate2, self.journal)
-        state.save(self.work_dir)
-        if not gate2.ok:
-            raise PipelineError(f"gate2 failed: {gate2.reason}")
-        project_fps = _parse_project_fps(gate2.reason)
-        if project_fps is None:
-            gate3 = GateResult(3, False, "project fps not reported by resolve probe")
-            state.record_gate(gate3, self.journal)
-            state.save(self.work_dir)
-            raise PipelineError(f"gate3 failed: {gate3.reason}")
-        gate3 = gate3_fps_before_timeline(project_fps, fps)
-        state.record_gate(gate3, self.journal)
-        state.save(self.work_dir)
-        if not gate3.ok:
-            raise PipelineError(f"gate3 failed: {gate3.reason}")
+        if fps is None or duration is None or fps <= 0 or duration <= 0:
+            raise PipelineError("probe returned no usable fps/duration")
         if state.stage == "NEW":
             state.transition("PROBE_READY", "probe ok", self.journal)
             state.save(self.work_dir)

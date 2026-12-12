@@ -3,7 +3,7 @@
 `sample_transcript.json` and `sample_transcript.srt` are a static, hand-written
 Russian lecture transcript used by the pipeline tests. They are **not** a real
 recording and **not** TTS output. They exist so the pipeline can be exercised
-end-to-end without whisper, network, or Resolve.
+end-to-end without whisper or network.
 
 - 40 segments, ids 1..40, sorted by start
 - total ~178 s, 30 fps assumed

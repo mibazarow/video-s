@@ -33,10 +33,6 @@ def fake_transcribe(source, work_dir, terms_path=None):
     return {"segments": data["segments"], "total_duration_s": 178.0, "srt_paths": {"final": str(transcript / "source.srt")}}
 
 
-def fake_resolve(source, fps):
-    return True, "fake project fps=30"
-
-
 def fake_storyboard(segments, duration_s, fps):
     blocks = []
     first = segments[0]
@@ -102,7 +98,6 @@ def make_pipeline(root, source, work_dir, answers, transcribe_counter=None):
 
     return Pipeline(
         root, source, work_dir,
-        resolve_probe=fake_resolve,
         transcribe_fn=transcribe_fn,
         storyboard_fn=fake_storyboard,
         plan_fn=fake_plan,
@@ -209,32 +204,6 @@ class TestPipeline(unittest.TestCase):
         gate5 = gate5_storyboard_shown(storyboard_md, old_hash)
         self.assertFalse(gate5.ok)
 
-    def test_gate3_fails_when_fps_not_reported(self):
-        def fake_resolve_no_fps(source, fps):
-            return True, "ok without fps"
-
-        counter = {"count": 0}
-
-        def transcribe_fn(source, work_dir, terms_path=None):
-            counter["count"] += 1
-            return fake_transcribe(source, work_dir, terms_path=terms_path)
-
-        pipeline = Pipeline(
-            self.root, self.source, self.work_dir,
-            resolve_probe=fake_resolve_no_fps,
-            transcribe_fn=transcribe_fn,
-            storyboard_fn=fake_storyboard,
-            plan_fn=fake_plan,
-            answers=scripted_answers(["да", "да", "да"]),
-        )
-        with self.assertRaises(PipelineError) as ctx:
-            pipeline.run()
-        self.assertIn("project fps not reported", str(ctx.exception))
-        state = JobState.load(self.work_dir)
-        self.assertEqual(state.stage, "NEW")
-        self.assertEqual(counter["count"], 0)
-        self.assertFalse(state.gates.get("3", {}).get("ok"))
-
     def test_plan_tamper_after_approval(self):
         answers = scripted_answers(["да", "да", "да"])
         pipeline = make_pipeline(self.root, self.source, self.work_dir, answers)
@@ -262,7 +231,6 @@ class TestPipeline(unittest.TestCase):
 
         pipeline = Pipeline(
             self.root, self.source, self.work_dir,
-            resolve_probe=fake_resolve,
             transcribe_fn=fake_transcribe,
             storyboard_fn=fake_storyboard,
             plan_fn=raising_plan,
@@ -293,7 +261,6 @@ class TestPipeline(unittest.TestCase):
 
         pipeline = Pipeline(
             self.root, self.source, self.work_dir,
-            resolve_probe=fake_resolve,
             transcribe_fn=fake_transcribe,
             storyboard_fn=raising_storyboard,
             plan_fn=fake_plan,
@@ -329,7 +296,6 @@ class TestPipeline(unittest.TestCase):
         make_dummy_mp4(self.source, duration=120, size="320x180")
         pipeline = Pipeline(
             self.root, self.source, self.work_dir,
-            resolve_probe=fake_resolve,
             transcribe_fn=fake_transcribe,
             storyboard_fn=fake_storyboard,
             answers=scripted_answers(["да", "да", "да"]),
@@ -363,7 +329,6 @@ class TestPipeline(unittest.TestCase):
 
         pipeline = Pipeline(
             self.root, self.source, self.work_dir,
-            resolve_probe=fake_resolve,
             transcribe_fn=transcribe_fn,
             storyboard_fn=fake_storyboard,
             plan_fn=fake_plan,
@@ -409,7 +374,6 @@ class TestPipeline(unittest.TestCase):
 
                 pipeline = Pipeline(
                     root, source, work,
-                    resolve_probe=fake_resolve,
                     transcribe_fn=fake_transcribe,
                     storyboard_fn=sb,
                     answers=scripted_answers(["да", "да", "да"]),

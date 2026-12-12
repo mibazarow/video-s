@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from video_s.gates_post import (gate10_band, gate11_ssim, gate12_band, gate13_subtitles,
+from video_s.gates_post import (gate12_band, gate13_subtitles,
                                 gate14_outputs, gate7_timeline, gate8_edges, gate9_duration,
                                 sha256_file)
 
@@ -54,7 +54,5 @@ class TestOutputGates(unittest.TestCase):
             source.write_bytes(b"changed")
             self.assertFalse(gate14_outputs(mp4, srt, source, before)["ok"])
 
-    def test_band_and_ssim_wrappers(self):
-        self.assertTrue(gate10_band({"ok": True})["ok"])
-        self.assertTrue(gate11_ssim({"ok": True, "values": [0.99], "min": 0.99})["ok"])
+    def test_band_wrapper(self):
         self.assertTrue(gate12_band({"ok": True})["ok"])

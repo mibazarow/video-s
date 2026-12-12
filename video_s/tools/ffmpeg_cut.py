@@ -34,14 +34,14 @@ def render_h264(source, kept, out, fps, script_path, log_path=None):
         proc = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8",
                               errors="replace", timeout=TIMEOUT_S)
     except subprocess.TimeoutExpired:
-        raise RuntimeError(f"ffmpeg fallback timed out after {TIMEOUT_S} s")
+        raise RuntimeError(f"ffmpeg timed out after {TIMEOUT_S} s")
     if log_path is not None:
         log_path = Path(log_path)
         log_path.parent.mkdir(parents=True, exist_ok=True)
         log_path.write_text(proc.stderr, encoding="utf-8")
     if proc.returncode != 0:
         tail = proc.stderr.strip().splitlines()[-1] if proc.stderr.strip() else f"exit {proc.returncode}"
-        raise RuntimeError(f"ffmpeg fallback failed: {tail}")
+        raise RuntimeError(f"ffmpeg failed: {tail}")
     if not out.exists() or out.stat().st_size == 0:
-        raise RuntimeError("ffmpeg fallback produced no file")
+        raise RuntimeError("ffmpeg produced no file")
     return {"path": str(out), "bytes": out.stat().st_size}

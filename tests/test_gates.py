@@ -5,8 +5,6 @@ from pathlib import Path
 from video_s.gates import (
     GateResult,
     gate1_one_source,
-    gate2_resolve_ready,
-    gate3_fps_before_timeline,
     gate4_transcript_sane,
     gate5_storyboard_shown,
     gate6_plan_approved,
@@ -78,42 +76,6 @@ class TestGate1(unittest.TestCase):
             (d / "work" / "other").mkdir(parents=True)
             r = gate1_one_source(d)
             self.assertFalse(r.ok)
-
-
-class TestGate2(unittest.TestCase):
-    def test_pass(self):
-        r = gate2_resolve_ready(Path("/tmp/x.mp4"), 30.0, lambda s, f: (True, "ok"))
-        self.assertTrue(r.ok)
-
-    def test_fail(self):
-        r = gate2_resolve_ready(Path("/tmp/x.mp4"), 30.0, lambda s, f: (False, "Resolve not running"))
-        self.assertFalse(r.ok)
-        self.assertEqual(r.reason, "Resolve not running")
-
-    def test_probe_exception_fails_closed(self):
-        def boom(s, f):
-            raise RuntimeError("boom")
-        r = gate2_resolve_ready(Path("/tmp/x.mp4"), 30.0, boom)
-        self.assertFalse(r.ok)
-        self.assertIn("RuntimeError", r.reason)
-
-
-class TestGate3(unittest.TestCase):
-    def test_pass(self):
-        r = gate3_fps_before_timeline(30.0, 30.0)
-        self.assertTrue(r.ok)
-
-    def test_fps_mismatch_fails(self):
-        r = gate3_fps_before_timeline(24.0, 29.97)
-        self.assertFalse(r.ok)
-
-    def test_zero_fps_fails(self):
-        r = gate3_fps_before_timeline(0.0, 30.0)
-        self.assertFalse(r.ok)
-
-    def test_none_fps_fails(self):
-        r = gate3_fps_before_timeline(None, 30.0)
-        self.assertFalse(r.ok)
 
 
 class TestGate4(unittest.TestCase):

@@ -40,16 +40,6 @@ def gate9_duration(expected_frames, actual_frames, tolerance=1):
                    expected=int(expected_frames), actual=int(actual_frames))
 
 
-def gate10_band(result):
-    return _result(result.get("ok", False), "H.265 band scan" + ("" if result.get("ok") else " failed"),
-                   **{k: v for k, v in result.items() if k != "ok"})
-
-
-def gate11_ssim(result):
-    return _result(result.get("ok", False), "SSIM" + ("" if result.get("ok") else " below threshold"),
-                   values=result.get("values"), min=result.get("min"))
-
-
 def gate12_band(result):
     return _result(result.get("ok", False), "H.264 band scan" + ("" if result.get("ok") else " failed"),
                    **{k: v for k, v in result.items() if k != "ok"})

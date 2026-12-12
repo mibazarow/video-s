@@ -42,31 +42,6 @@ def gate1_one_source(task_dir):
     return GateResult(1, True, "ok", {"mp4": mp4s[0].name})
 
 
-def gate2_resolve_ready(source, source_fps, probe):
-    try:
-        ok, reason = probe(Path(source), float(source_fps))
-    except Exception as e:
-        return GateResult(2, False, f"{type(e).__name__}: {e}", {})
-    if ok:
-        return GateResult(2, True, reason, {"probe": reason})
-    return GateResult(2, False, reason, {})
-
-
-def gate3_fps_before_timeline(project_fps, source_fps):
-    if project_fps is None or source_fps is None:
-        return GateResult(3, False, "fps must not be None", {})
-    try:
-        project_fps = float(project_fps)
-        source_fps = float(source_fps)
-    except (TypeError, ValueError):
-        return GateResult(3, False, "fps must be numeric", {})
-    if project_fps <= 0 or source_fps <= 0:
-        return GateResult(3, False, "fps must be positive", {})
-    if abs(project_fps - source_fps) > 0.01:
-        return GateResult(3, False, f"project fps {project_fps} != source fps {source_fps}", {"project_fps": project_fps, "source_fps": source_fps})
-    return GateResult(3, True, "ok", {"fps": source_fps})
-
-
 def _srt_time_to_seconds(h, m, s, ms):
     return int(h) * 3600 + int(m) * 60 + int(s) + int(ms) / 1000.0
 

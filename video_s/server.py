@@ -94,37 +94,6 @@ class ServerApp:
             self.bus.emit({"type": "log", "line": "Пожелания: " + brief})
         threading.Thread(target=self._job, args=(source, brief), daemon=True).start()
 
-    def start_fallback(self, source):
-        with self._lock:
-            if self.running:
-                raise RuntimeError("монтаж уже идёт")
-            self.running = True
-            self.source = source
-            self.brief = ""
-            self.final = None
-            self.error = None
-        self.bus.emit({"type": "job_started", "source": source, "brief": "", "mode": "fallback"})
-        threading.Thread(target=self._fallback_job, args=(source,), daemon=True).start()
-
-    def _fallback_job(self, source):
-        old_out = sys.stdout
-        writer = LineWriter(self.bus)
-        sys.stdout = writer
-        try:
-            from video_s import fallback as fallback_mod
-            result = fallback_mod.run(source, self.config.root)
-            final = (result.get("final") or {}).get("path")
-            self.final = final
-            self.running = False
-            self.bus.emit({"type": "done", "final": final})
-        except Exception as e:
-            self.error = str(e)
-            self.running = False
-            self.bus.emit({"type": "error", "message": str(e)})
-        finally:
-            writer.flush()
-            sys.stdout = old_out
-
     def _job(self, source, brief):
         old_out = sys.stdout
         writer = LineWriter(self.bus)
@@ -277,18 +246,6 @@ def make_handler(state):
                 brief = str(payload.get("brief", ""))[:4000]
                 try:
                     state.start(source, brief)
-                except RuntimeError as e:
-                    self._json(409, {"error": str(e)})
-                    return
-                self._json(202, {"ok": True, "source": source})
-                return
-            if path == "/api/fallback":
-                source = str(payload.get("source", "")).strip()
-                if not source:
-                    self._json(400, {"error": "source is required"})
-                    return
-                try:
-                    state.start_fallback(source)
                 except RuntimeError as e:
                     self._json(409, {"error": str(e)})
                     return
