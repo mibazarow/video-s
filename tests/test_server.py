@@ -188,3 +188,24 @@ class TestAnswers(unittest.TestCase):
                         self.assertFalse(app.running)
                         return
             self.fail("no aborted event")
+
+    def test_error_event_has_human_text(self):
+        def fake(source, answers, brief=""):
+            raise RuntimeError("LLMError: URLError: <urlopen error [Errno 65] No route to host>")
+
+        with tempfile.TemporaryDirectory() as td:
+            app = ServerApp(config=Config(root=Path(td)), run_job=fake)
+            app.start("a.mp4")
+            last_id = 0
+            deadline = time.time() + 5
+            while time.time() < deadline:
+                events = app.bus.wait(last_id, timeout=0.1)
+                for idx, event in events:
+                    last_id = idx
+                    if event["type"] == "error":
+                        self.assertIn("Нет связи", event["human"])
+                        self.assertTrue(event["hint"])
+                        self.assertIn("Нет связи", app.status()["error"])
+                        self.assertFalse(app.running)
+                        return
+            self.fail("no error event")

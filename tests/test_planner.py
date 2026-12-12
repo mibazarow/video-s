@@ -73,33 +73,42 @@ class TestStoryboard(unittest.TestCase):
         self.assertTrue(sb["blocks"][0]["forced_keep_edges"])
         self.assertEqual(sb["forced_edge_blocks"], 1)
 
-    def test_invalid_verdict_falls_back_to_keep(self):
+    def test_invalid_verdict_raises_when_all_blocks_fail(self):
         segments = make_segments()
         llm = FakeLLM([storyboard_json(verdict="bogus"), storyboard_json(verdict="bogus")])
-        sb = storyboard(segments, llm, duration_s=120.0, fps=30.0)
+        with self.assertRaises(PlannerError):
+            storyboard(segments, llm, duration_s=120.0, fps=30.0)
         self.assertEqual(len(llm.calls), 2)
-        self.assertEqual(sb["blocks"][0]["verdict"], "keep")
-        self.assertTrue(sb["blocks"][0].get("fallback_keep"))
-        self.assertEqual(sb["fallback_blocks"], 1)
 
-    def test_quote_mismatch_falls_back_to_keep(self):
+    def test_quote_mismatch_raises_when_all_blocks_fail(self):
         segments = make_segments()
         llm = FakeLLM([storyboard_json(quote_first="nonexistent"), storyboard_json(quote_first="nonexistent")])
-        sb = storyboard(segments, llm, duration_s=120.0, fps=30.0)
+        with self.assertRaises(PlannerError):
+            storyboard(segments, llm, duration_s=120.0, fps=30.0)
         self.assertEqual(len(llm.calls), 2)
-        self.assertEqual(sb["blocks"][0]["verdict"], "keep")
-        self.assertTrue(sb["blocks"][0].get("fallback_keep"))
 
-    def test_gap_falls_back_to_keep(self):
+    def test_gap_raises_when_all_blocks_fail(self):
         segments = make_segments()
         bad = json.dumps({"blocks": [
             {"from_seg": 1, "to_seg": 10, "verdict": "keep", "quote_first": "segment 1 text", "quote_last": "segment 10 text", "reason": "ok"},
             {"from_seg": 12, "to_seg": 20, "verdict": "keep", "quote_first": "segment 12 text", "quote_last": "segment 20 text", "reason": "ok"},
         ]})
         llm = FakeLLM([bad, bad])
-        sb = storyboard(segments, llm, duration_s=120.0, fps=30.0)
-        self.assertEqual(sb["blocks"][0]["verdict"], "keep")
-        self.assertTrue(sb["blocks"][0].get("fallback_keep"))
+        with self.assertRaises(PlannerError):
+            storyboard(segments, llm, duration_s=120.0, fps=30.0)
+
+    def test_partial_fallback_keeps_valid_blocks(self):
+        segments = make_segments(40)
+        valid = json.dumps({"blocks": [{
+            "from_seg": 1, "to_seg": 30, "verdict": "keep",
+            "quote_first": "segment 1 text", "quote_last": "segment 30 text",
+            "reason": "ok",
+        }]})
+        llm = FakeLLM([valid, "garbage", "garbage"])
+        sb = storyboard(segments, llm, duration_s=240.0, fps=30.0)
+        self.assertEqual(len(sb["blocks"]), 2)
+        self.assertEqual(sb["fallback_blocks"], 1)
+        self.assertTrue(sb["blocks"][1].get("fallback_keep"))
 
 
 class TestWriteStoryboardMd(unittest.TestCase):
@@ -264,7 +273,7 @@ class TestPlanFromStoryboard(unittest.TestCase):
         sb = storyboard_with_cut([], [keep_block(1, 20)])
         with self.assertRaises(PlannerError) as ctx:
             plan_from_storyboard(sb, segments, duration_s=120.0, fps=30.0)
-        self.assertIn("no cut blocks", str(ctx.exception))
+        self.assertIn("нет блоков", str(ctx.exception))
 
     def test_plan_passes_gate6_with_hash(self):
         segments = make_segments(20, step=6.0, dur=5.0)

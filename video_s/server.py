@@ -17,6 +17,31 @@ UI = ROOT / "ui"
 ANSWER_TIMEOUT_S = 3600
 
 
+def human_error(message):
+    low = str(message).lower()
+    if any(k in low for k in ("urlopen", "no route to host", "connection refused",
+                              "timed out", "qwen", "llm")):
+        return ("Нет связи с локальной Qwen4.",
+                "Проверь, что сервер Qwen запущен на 192.168.1.122:8080. Транскрипт сохранён; "
+                "нажми «Повторить». Поле «Что учесть» не меняй, иначе задача начнётся заново.")
+    if "раскадровк" in low or "storyboard" in low:
+        return ("Qwen не разметил раскадровку.",
+                "Похоже, модель не ответила или не нашла вырезок. Нажми «Повторить» — "
+                "раскадровка пересоберётся. «Что учесть» не меняй, чтобы сохранить транскрипт.")
+    if "gate1" in low or "out not clean" in low:
+        return ("В папке не один mp4 или OUT не пуст.",
+                "Оставь ровно один mp4 в MONTAZ и очисти OUT, затем повтори.")
+    if "gate4" in low:
+        return ("Транскрипт получился пустым или с повторами.",
+                "Проверь запись и речь, затем повтори.")
+    if "hash" in low or "changed after approval" in low:
+        return ("Файл изменился после утверждения.",
+                "Нажми «Повторить»: этап пересоберётся с текущими файлами.")
+    return ("Монтаж остановился.",
+            "Подробности в журнале. Нажми «Повторить» или спроси агента на следующем вопросе. "
+            "Поле «Что учесть» не меняй, чтобы продолжить с этого места.")
+
+
 class EventBus:
     def __init__(self):
         self._events = []
@@ -89,6 +114,7 @@ class ServerApp:
         self.brief = ""
         self.final = None
         self.error = None
+        self.error_hint = ""
 
     def _run(self, source, answers, brief=""):
         return run_app(source, self.config, answers=answers, brief=brief)
@@ -103,6 +129,7 @@ class ServerApp:
             self.brief = brief
             self.final = None
             self.error = None
+            self.error_hint = ""
         self.bus.emit({"type": "job_started", "source": source, "brief": brief})
         if brief:
             self.bus.emit({"type": "log", "line": "Пожелания: " + brief})
@@ -122,9 +149,11 @@ class ServerApp:
             self.running = False
             self.bus.emit({"type": "aborted", "message": str(e)})
         except Exception as e:
-            self.error = str(e)
+            human, hint = human_error(e)
+            self.error = human
+            self.error_hint = hint
             self.running = False
-            self.bus.emit({"type": "error", "message": str(e)})
+            self.bus.emit({"type": "error", "message": str(e), "human": human, "hint": hint})
         finally:
             writer.flush()
             sys.stdout = old_out
@@ -206,6 +235,7 @@ class ServerApp:
             "brief": self.brief,
             "final": self.final,
             "error": self.error,
+            "error_hint": self.error_hint,
             "out": str(Path(self.config.root).expanduser() / "OUT"),
             "sources": self.sources(),
         }

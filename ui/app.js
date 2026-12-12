@@ -118,6 +118,23 @@ function showFinal(path) {
   el("final").classList.remove("hidden");
 }
 
+function showNotice(kind, text, hint, action) {
+  const card = el("notice");
+  card.classList.toggle("stop", kind === "stop");
+  el("notice-title").textContent = kind === "stop" ? "Пауза" : "Не получилось";
+  el("notice-badge").textContent = kind === "stop" ? "остановлено" : "ошибка";
+  el("notice-badge").className = "badge " + (kind === "stop" ? "warn" : "err");
+  el("notice-text").textContent = text;
+  el("notice-hint").textContent = hint;
+  el("retry").textContent = action;
+  card.classList.remove("hidden");
+  requestAnimationFrame(() => card.focus());
+}
+
+function hideNotice() {
+  el("notice").classList.add("hidden");
+}
+
 function hideQuestion() {
   pendingQuestion = null;
   el("answer-text").value = "";
@@ -226,21 +243,27 @@ async function loadStatus() {
     el("info").textContent = outPath ? "OUT: " + outPath : "";
     if (status.running) {
       setRunning(true);
+      hideNotice();
       setStatus("монтаж идёт", "busy");
       el("state-text").textContent = "Идёт монтаж: " + (status.source || "");
     } else if (status.error) {
       setRunning(false);
       setStatus("ошибка", "err");
       el("state-text").textContent = status.error;
+      showNotice("error", status.error,
+                 status.error_hint || "Нажми «Повторить». Поле «Что учесть» не меняй.",
+                 "Повторить");
     } else if (status.final) {
       setRunning(false);
       finishStages();
+      hideNotice();
       setStatus("готово", "ok");
       el("state-text").textContent = "Готово. Финал в OUT.";
       showFinal(status.final);
       setProgress(100);
     } else {
       setRunning(false);
+      hideNotice();
       setStatus("daemon на связи", "ok");
     }
   } catch (_) {
@@ -300,12 +323,12 @@ function handleEvent(event) {
       el("log").textContent = "";
       el("final").classList.add("hidden");
       hideQuestion();
+      hideNotice();
       resetStages();
       setProgress(0);
       startIndeterminate();
       setRunning(true);
-      setStatus("монтаж идёт", "busy");
-      el("state-text").textContent = "Идёт монтаж: " + event.source;
+      setStatus("монтаж идёт", "busy");      el("state-text").textContent = "Идёт монтаж: " + event.source;
       break;
     case "stage":
       setStage(event.stage, event.text);
@@ -347,6 +370,7 @@ function handleEvent(event) {
     case "done":
       setRunning(false);
       finishStages();
+      hideNotice();
       setStatus("готово", "ok");
       el("state-text").textContent = "Готово. Финал в OUT.";
       showFinal(event.final);
@@ -360,15 +384,20 @@ function handleEvent(event) {
       hideQuestion();
       setStatus("остановлено", "err");
       el("state-text").textContent = event.message;
+      showNotice("stop", event.message,
+                 "Поправь и нажми «Продолжить» — этап продолжится с этого места. Поле «Что учесть» не меняй.",
+                 "Продолжить");
       logLine("ОСТАНОВЛЕНО: " + event.message);
-      logLine("Поправь и нажми «Смонтировать» — этап продолжится с этого места.");
       break;
     case "error":
       setRunning(false);
       failStages();
       stopIndeterminate();
       setStatus("ошибка", "err");
-      el("state-text").textContent = event.message;
+      el("state-text").textContent = event.human || "Монтаж остановился.";
+      showNotice("error", event.human || "Монтаж остановился.",
+                 event.hint || "Нажми «Повторить». Поле «Что учесть» не меняй.",
+                 "Повторить");
       logLine("ОШИБКА: " + event.message);
       break;
   }
@@ -444,6 +473,11 @@ document.addEventListener("click", (event) => {
 });
 
 el("start").addEventListener("click", start);
+el("retry").addEventListener("click", start);
+el("journal").addEventListener("click", () => {
+  el("log").scrollIntoView({ behavior: "smooth", block: "center" });
+  el("log").focus();
+});
 el("answer-form").addEventListener("submit", (event) => {
   event.preventDefault();
   sendAnswer();

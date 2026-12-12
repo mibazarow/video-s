@@ -73,6 +73,19 @@
           <p class="muted state" id="state-text">Ожидание.</p>
         </article>
 
+        <article class="panel notice hidden" id="notice" tabindex="-1" aria-labelledby="notice-title">
+          <div class="panel-head">
+            <h2 id="notice-title">Не получилось</h2>
+            <span class="badge err" id="notice-badge">ошибка</span>
+          </div>
+          <p id="notice-text"></p>
+          <p class="hint" id="notice-hint"></p>
+          <div class="row">
+            <button type="button" id="retry">Повторить</button>
+            <button type="button" class="secondary" id="journal">Журнал</button>
+          </div>
+        </article>
+
         <article class="panel question hidden" id="question" tabindex="-1" aria-labelledby="q-title">
           <div class="panel-head">
             <h2 id="q-title">Вопрос от агента</h2>

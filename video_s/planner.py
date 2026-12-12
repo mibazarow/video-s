@@ -269,6 +269,8 @@ def storyboard(segments, llm, duration_s, fps=None, source=None, vision_sensor=N
             if b.get("reason", "").startswith("fallback keep"):
                 b["fallback_keep"] = True
             blocks.append(b)
+    if blocks and fallback_blocks >= len(blocks):
+        raise PlannerError(f"раскадровка не построена: {last_err}")
     vision_summary = {"enabled": False, "frames": 0, "silent": True, "errors": []}
     seg_map = {}
     if vision_sensor is not None:
@@ -434,7 +436,7 @@ def plan_from_storyboard(storyboard, segments, duration_s, fps):
             raise PlannerError("block range is inverted")
         cut_blocks.append(b)
     if not cut_blocks:
-        raise PlannerError("storyboard has no cut blocks")
+        raise PlannerError("в раскадровке нет блоков на вырезание")
     cut_blocks.sort(key=lambda b: b["from_seg"])
     groups = []
     for b in cut_blocks:

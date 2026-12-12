@@ -193,6 +193,31 @@ class TestPipeline(unittest.TestCase):
         self.assertTrue(result.get("already_approved"))
         self.assertEqual(result["stage"], "PLAN_APPROVED")
 
+    def test_degraded_storyboard_is_rebuilt(self):
+        pipeline = make_pipeline(self.root, self.source, self.work_dir,
+                                 scripted_answers(["да", "да", "да"]))
+        pipeline.run()
+        sb_path = self.work_dir / "storyboard" / "storyboard.json"
+        sb = json.loads(sb_path.read_text(encoding="utf-8"))
+        for block in sb["blocks"]:
+            block["verdict"] = "keep"
+            block["reason"] = "fallback keep: LLMError: no route"
+            block["fallback_keep"] = True
+        sb["fallback_blocks"] = len(sb["blocks"])
+        sb_path.write_text(json.dumps(sb), encoding="utf-8")
+        state = JobState.load(self.work_dir)
+        state.stage = "STORYBOARD_APPROVED"
+        state.save(self.work_dir)
+
+        pipeline2 = make_pipeline(self.root, self.source, self.work_dir,
+                                  scripted_answers(["да", "да"]))
+        result = pipeline2.run()
+        self.assertEqual(result["stage"], "PLAN_APPROVED")
+        rebuilt = json.loads(sb_path.read_text(encoding="utf-8"))
+        self.assertTrue(any(b["verdict"] == "cut" for b in rebuilt["blocks"]))
+        journal = (self.work_dir / "journal.jsonl").read_text(encoding="utf-8")
+        self.assertIn('"kind": "reset"', journal)
+
     def test_storyboard_hash_mismatch_before_plan(self):
         answers = scripted_answers(["да", "да", "да"])
         pipeline = make_pipeline(self.root, self.source, self.work_dir, answers)

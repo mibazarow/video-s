@@ -242,7 +242,8 @@ button:disabled:active { transform: none; }
 #start,
 #yes,
 #send-answer,
-#open-final {
+#open-final,
+#retry {
   background: var(--accent);
   color: #fff8f1;
   border-color: var(--accent);
@@ -262,7 +263,8 @@ button:disabled:active { transform: none; }
 #start:hover,
 #yes:hover,
 #send-answer:hover,
-#open-final:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+#open-final:hover,
+#retry:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
 
 #start.loading::before {
   content: "";
@@ -428,6 +430,26 @@ button:disabled:active { transform: none; }
   box-shadow: 0 0 0 3px rgba(138, 90, 59, 0.08), var(--shadow);
 }
 
+.notice {
+  border-color: var(--err);
+  background: linear-gradient(180deg, #fff9f8, #fdf1ef);
+}
+
+.notice.stop {
+  border-color: var(--busy);
+  background: linear-gradient(180deg, #fffdf7, #fbf4e7);
+}
+
+.badge.err { background: #f7e3e1; color: var(--err); }
+.badge.warn { background: #f8edd8; color: var(--busy); }
+
+#notice-text {
+  margin: 0;
+  font-size: 14.5px;
+  line-height: 1.5;
+  text-wrap: pretty;
+}
+
 .final {
   border-color: #b9cbb4;
   background: linear-gradient(180deg, #fffdf8, #f3f8ef);
@@ -562,7 +584,8 @@ button:disabled:active { transform: none; }
 }
 
 #question:focus,
-#final:focus {
+#final:focus,
+#notice:focus {
   outline: 3px solid rgba(138, 90, 59, 0.2);
   outline-offset: 2px;
 }

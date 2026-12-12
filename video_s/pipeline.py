@@ -1,4 +1,5 @@
 import json
+import shutil
 from pathlib import Path
 
 from video_s import planner
@@ -26,6 +27,31 @@ class PipelineAborted(Exception):
 
 def _is_yes(answer):
     return str(answer).strip().lower() in ("да", "д", "yes", "y")
+
+
+def _recover_degraded(state, work_dir, journal):
+    if state.stage not in ("STORYBOARD", "STORYBOARD_APPROVED", "PLAN_DRAFT"):
+        return
+    storyboard_json = Path(work_dir) / "storyboard" / "storyboard.json"
+    try:
+        data = json.loads(storyboard_json.read_text(encoding="utf-8"))
+    except Exception:
+        return
+    blocks = data.get("blocks") or []
+    fallback = int(data.get("fallback_blocks") or 0)
+    judgments = sum(1 for b in blocks if b.get("verdict") in ("cut", "ask"))
+    if not blocks or fallback <= 0 or (fallback < len(blocks) and judgments > 0):
+        return
+    shutil.rmtree(Path(work_dir) / "storyboard", ignore_errors=True)
+    shutil.rmtree(Path(work_dir) / "plan", ignore_errors=True)
+    state.approvals.pop("storyboard", None)
+    state.gates.pop("5", None)
+    state.gates.pop("6", None)
+    from_stage = state.stage
+    state.stage = "TRANSCRIPT_APPROVED"
+    state.save(work_dir)
+    journal.append("reset", from_stage=from_stage, to_stage=state.stage,
+                   reason="degraded storyboard")
 
 
 class Pipeline:
@@ -62,6 +88,9 @@ class Pipeline:
         self.plan_fn = plan_fn
         self.journal = Journal(self.work_dir)
 
+    def _recover_degraded(self, state):
+        _recover_degraded(state, self.work_dir, self.journal)
+
     def run(self):
         state_path = self.work_dir / "state.json"
         if state_path.exists():
@@ -84,6 +113,7 @@ class Pipeline:
                 }
             if state.source_path != str(self.source):
                 raise PipelineError(f"state belongs to different source: {state.source_path}")
+            self._recover_degraded(state)
         else:
             state = JobState.init_new(self.source, self.work_dir)
             self.journal.append("job_started", source=str(self.source), work_dir=str(self.work_dir), brief=self.brief)
