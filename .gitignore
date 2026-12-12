@@ -36,3 +36,6 @@ dist/
 .env.*
 *.pem
 *.key
+src-tauri/target/
+src-tauri/gen/
+ui-check*.png

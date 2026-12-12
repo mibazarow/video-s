@@ -1,0 +1,50 @@
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+from video_s.config import Config
+from video_s.server import ServerApp
+
+
+def fake_run(source, answers):
+    answers("Оставить транскрипт?")
+    return {"postprod": {"final": {"path": "/tmp/final.mp4"}}}
+
+
+class TestServerApp(unittest.TestCase):
+    def test_sources_and_status(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "b.mp4").write_bytes(b"x")
+            (root / "a.mp4").write_bytes(b"x")
+            (root / ".DS_Store").write_bytes(b"x")
+            app = ServerApp(config=Config(root=root), run_job=fake_run)
+            self.assertEqual(app.sources(), ["a.mp4", "b.mp4"])
+            status = app.status()
+            self.assertFalse(status["running"])
+            self.assertEqual(status["out"], str(root / "OUT"))
+
+    def test_question_answer_and_done(self):
+        with tempfile.TemporaryDirectory() as td:
+            app = ServerApp(config=Config(root=Path(td)), run_job=fake_run)
+            app.start("a.mp4")
+            last_id = 0
+            seen_question = False
+            deadline = time.time() + 5
+            while time.time() < deadline:
+                events = app.bus.wait(last_id, timeout=0.2)
+                for idx, event in events:
+                    last_id = idx
+                    if event["type"] == "question":
+                        seen_question = True
+                        app.answer("да")
+                    if event["type"] == "done":
+                        self.assertEqual(event["final"], "/tmp/final.mp4")
+                        self.assertFalse(app.running)
+                        return
+            self.fail(f"no done event (question={seen_question})")
+
+
+if __name__ == "__main__":
+    unittest.main()
