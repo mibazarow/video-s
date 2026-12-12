@@ -6,7 +6,6 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from video_s import fallback
 from video_s.app import run as run_app
 from video_s.config import Config
 
@@ -112,7 +111,8 @@ class ServerApp:
         writer = LineWriter(self.bus)
         sys.stdout = writer
         try:
-            result = fallback.run(source, self.config.root)
+            from video_s import fallback as fallback_mod
+            result = fallback_mod.run(source, self.config.root)
             final = (result.get("final") or {}).get("path")
             self.final = final
             self.running = False
