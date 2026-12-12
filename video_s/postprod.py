@@ -12,11 +12,9 @@ from video_s.noise_plan import expand_cuts, marker_cuts
 from video_s.resolve_api import LIB_PATH, MODULE_DIR
 from video_s.silence_plan import cuts_to_frames, merge_cuts, plan_pauses
 from video_s.state import JobState
-from video_s.tools.band_scan import scan as band_scan
 from video_s.tools.noise import detect_coughs
 from video_s.tools.probe import probe_source
 from video_s.tools.silence import detect_silences
-from video_s.tools.ssim import ssim_sample
 from video_s.tools.tonkode import tonkode_h264
 from video_s.tools.transcribe import transcribe
 
@@ -271,6 +269,8 @@ def run(source, root, offset=3, remove_silence=True, remove_coughs=True,
     print(f"postprod: H.265 {h265['path']}", flush=True)
     final = tonkode_h264(h265["path"], out / "video-final.mp4", log_path=work / "logs" / "tonkode.log")
     print(f"postprod: H.264 {final['path']}", flush=True)
+    from video_s.tools.band_scan import scan as band_scan
+    from video_s.tools.ssim import ssim_sample
     print("postprod: gates 10-12 (band/ssim)...", flush=True)
     gates["10"] = gate10_band(band_scan(h265["path"]))
     gates["11"] = gate11_ssim(ssim_sample(h265["path"], final["path"], cut["duration_s"]))
