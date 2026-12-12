@@ -72,29 +72,34 @@ class ServerApp:
         self._qid = 0
         self.running = False
         self.source = None
+        self.brief = ""
         self.final = None
         self.error = None
 
-    def _run(self, source, answers):
-        return run_app(source, self.config, answers=answers)
+    def _run(self, source, answers, brief=""):
+        return run_app(source, self.config, answers=answers, brief=brief)
 
-    def start(self, source):
+    def start(self, source, brief=""):
+        brief = str(brief).strip()[:4000]
         with self._lock:
             if self.running:
                 raise RuntimeError("монтаж уже идёт")
             self.running = True
             self.source = source
+            self.brief = brief
             self.final = None
             self.error = None
-        self.bus.emit({"type": "job_started", "source": source})
-        threading.Thread(target=self._job, args=(source,), daemon=True).start()
+        self.bus.emit({"type": "job_started", "source": source, "brief": brief})
+        if brief:
+            self.bus.emit({"type": "log", "line": "Пожелания: " + brief})
+        threading.Thread(target=self._job, args=(source, brief), daemon=True).start()
 
-    def _job(self, source):
-        old_out, old_err = sys.stdout, sys.stderr
+    def _job(self, source, brief):
+        old_out = sys.stdout
         writer = LineWriter(self.bus)
-        sys.stdout = sys.stderr = writer
+        sys.stdout = writer
         try:
-            result = self.run_job(source, self.ask)
+            result = self.run_job(source, self.ask, brief)
             final = (((result or {}).get("postprod") or {}).get("final") or {}).get("path")
             self.final = final
             self.running = False
@@ -105,7 +110,7 @@ class ServerApp:
             self.bus.emit({"type": "error", "message": str(e)})
         finally:
             writer.flush()
-            sys.stdout, sys.stderr = old_out, old_err
+            sys.stdout = old_out
             self.running = False
 
     def ask(self, prompt):
@@ -135,6 +140,7 @@ class ServerApp:
         return {
             "running": self.running,
             "source": self.source,
+            "brief": self.brief,
             "final": self.final,
             "error": self.error,
             "out": str(Path(self.config.root).expanduser() / "OUT"),
@@ -237,8 +243,9 @@ def make_handler(state):
                 if not source:
                     self._json(400, {"error": "source is required"})
                     return
+                brief = str(payload.get("brief", ""))[:4000]
                 try:
-                    state.start(source)
+                    state.start(source, brief)
                 except RuntimeError as e:
                     self._json(409, {"error": str(e)})
                     return
@@ -264,6 +271,14 @@ def make_handler(state):
     return Handler
 
 
+class QuietThreadingHTTPServer(ThreadingHTTPServer):
+    def handle_error(self, request, client_address):
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (ConnectionResetError, BrokenPipeError)):
+            return
+        super().handle_error(request, client_address)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="VIDEO-S local daemon")
     parser.add_argument("--port", type=int, default=8765)
@@ -273,7 +288,7 @@ def main(argv=None):
     if args.root:
         config.root = Path(args.root).expanduser()
     state = ServerApp(config)
-    httpd = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(state))
+    httpd = QuietThreadingHTTPServer(("127.0.0.1", args.port), make_handler(state))
     httpd.daemon_threads = True
     print(f"VIDEO-S daemon: http://127.0.0.1:{args.port}", flush=True)
     print(f"root: {config.root}", flush=True)

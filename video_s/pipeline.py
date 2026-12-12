@@ -48,7 +48,7 @@ def _parse_project_fps(reason):
 class Pipeline:
     def __init__(self, root, source, work_dir, resolve_probe=probe_resolve,
                  transcribe_fn=transcribe, storyboard_fn=None, plan_fn=None,
-                 llm=None, profile=None, answers=None, vision_sensor=None):
+                 llm=None, profile=None, answers=None, vision_sensor=None, brief=""):
         self.root = Path(root)
         self.source = Path(source)
         self.work_dir = Path(work_dir)
@@ -57,6 +57,7 @@ class Pipeline:
         self.llm = llm
         self.profile = profile or ContextProfile()
         self.answers = answers
+        self.brief = str(brief).strip()[:4000]
         self.vision_sensor = vision_sensor
         if self.vision_sensor is None and llm is not None and getattr(llm.config, "vision", False):
             self.vision_sensor = VisionSensor(self.source, self.work_dir, llm)
@@ -65,11 +66,11 @@ class Pipeline:
                 raise PipelineError("LLM client required for storyboard")
 
             def storyboard_fn(segments, duration_s, fps):
-                map_data = planner.content_map(segments, llm)
+                map_data = planner.content_map(segments, llm, brief=self.brief)
                 return planner.storyboard(
                     segments, llm, duration_s, fps, source=self.source.name,
                     vision_sensor=self.vision_sensor,
-                    map_data=map_data, resolve_ambiguities=True,
+                    map_data=map_data, resolve_ambiguities=True, brief=self.brief,
                 )
         if plan_fn is None:
             plan_fn = lambda storyboard, segments, duration_s, fps: planner.plan_from_storyboard(
@@ -103,7 +104,7 @@ class Pipeline:
                 raise PipelineError(f"state belongs to different source: {state.source_path}")
         else:
             state = JobState.init_new(self.source, self.work_dir)
-            self.journal.append("job_started", source=str(self.source), work_dir=str(self.work_dir))
+            self.journal.append("job_started", source=str(self.source), work_dir=str(self.work_dir), brief=self.brief)
 
         self._step_probe(state)
         self._step_transcribe(state)

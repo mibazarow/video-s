@@ -88,12 +88,32 @@ main { padding: 0 32px 32px; }
   min-width: 300px;
 }
 
+.field-brief { flex: 1 1 380px; min-width: 320px; }
+
 .field-label {
   font-size: 11px;
   letter-spacing: 0.12em;
   text-transform: uppercase;
   color: var(--muted);
 }
+
+textarea {
+  width: 100%;
+  min-height: 72px;
+  max-height: 160px;
+  resize: vertical;
+  padding: 9px 12px;
+  font: inherit;
+  color: var(--text);
+  background: var(--log-bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+}
+
+textarea::placeholder { color: #9a8b7c; }
+textarea:focus-visible { outline: var(--focus); outline-offset: 2px; border-color: var(--accent); }
+textarea:disabled { opacity: 0.5; cursor: not-allowed; }
 
 .source-trigger {
   display: flex;
@@ -319,6 +339,8 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 .dot.err { background: var(--err); }
 
 #info {
+  flex: 1 1 100%;
+  order: 10;
   min-width: 0;
   overflow-wrap: anywhere;
   font-size: 12px;

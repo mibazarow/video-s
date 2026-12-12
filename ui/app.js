@@ -28,6 +28,7 @@ function setRunning(value) {
   start.classList.toggle("loading", value);
   start.textContent = value ? "Монтаж…" : "Смонтировать";
   el("log").setAttribute("aria-busy", value ? "true" : "false");
+  el("brief").disabled = value;
   if (value) closeList(false);
   syncControls();
 }
@@ -130,6 +131,7 @@ async function loadStatus() {
     const status = await api("/api/status");
     statusRetries = 0;
     outPath = status.out || "";
+    if (status.brief && !el("brief").value) el("brief").value = status.brief;
     el("info").textContent = outPath ? "OUT: " + outPath : "";
     if (status.running) {
       setRunning(true);
@@ -180,7 +182,7 @@ async function start() {
     await api("/api/jobs", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ source: currentSource }),
+      body: JSON.stringify({ source: currentSource, brief: el("brief").value.trim() }),
     });
   } catch (e) {
     logLine("Не удалось запустить: " + e.message);

@@ -7,7 +7,7 @@ from video_s.config import Config
 from video_s.server import ServerApp
 
 
-def fake_run(source, answers):
+def fake_run(source, answers, brief=""):
     answers("Оставить транскрипт?")
     return {"postprod": {"final": {"path": "/tmp/final.mp4"}}}
 
@@ -48,3 +48,20 @@ class TestServerApp(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestBrief(unittest.TestCase):
+    def test_brief_reaches_runner_and_status(self):
+        with tempfile.TemporaryDirectory() as td:
+            received = []
+            def fake(source, answers, brief=""):
+                received.append(brief)
+                return {"postprod": {"final": {"path": "/tmp/final.mp4"}}}
+
+            app = ServerApp(config=Config(root=Path(td)), run_job=fake)
+            app.start("a.mp4", "оставить откаты")
+            deadline = time.time() + 5
+            while time.time() < deadline and app.running:
+                time.sleep(0.05)
+            self.assertEqual(received, ["оставить откаты"])
+            self.assertEqual(app.status()["brief"], "оставить откаты")

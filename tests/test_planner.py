@@ -340,3 +340,21 @@ class TestContentMap(unittest.TestCase):
             text = path.read_text(encoding="utf-8")
         self.assertIn("## Карта содержания", text)
         self.assertIn("Настройка", text)
+
+
+class TestBrief(unittest.TestCase):
+    def test_brief_reaches_storyboard_prompt(self):
+        segments = make_segments()
+        llm = FakeLLM([storyboard_json()])
+        storyboard(segments, llm, duration_s=120.0, fps=30.0,
+                   brief="оставить сцену с откатом, убрать хостинг")
+        joined = json.dumps(llm.calls, ensure_ascii=False)
+        self.assertIn("оставить сцену с откатом", joined)
+
+    def test_brief_reaches_resolve_ask_prompt(self):
+        segments = make_segments()
+        blocks = [{"from_seg": 1, "to_seg": 20, "verdict": "ask", "reason": "?"}]
+        llm = FakeLLM([json.dumps({"verdict": "keep", "reason": "нужно"})])
+        resolve_asks(blocks, segments, llm, {"chapters": []}, brief="не резать пример")
+        joined = json.dumps(llm.calls, ensure_ascii=False)
+        self.assertIn("не резать пример", joined)

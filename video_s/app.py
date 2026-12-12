@@ -2,6 +2,7 @@ import argparse
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 from video_s import postprod
@@ -20,7 +21,7 @@ def _stdin_answers(prompt):
         print("Ответь «да» или «нет».")
 
 
-def run(source, config, answers=None):
+def run(source, config, answers=None, brief=""):
     root = Path(config.root).expanduser().resolve()
     source = Path(source).expanduser()
     if not source.is_absolute():
@@ -28,10 +29,21 @@ def run(source, config, answers=None):
     source = source.resolve()
     if not source.is_file():
         raise FileNotFoundError(f"нет исходника: {source}")
+    brief = str(brief).strip()[:4000]
     work = root / "work" / source.stem
+    old_brief = ""
+    if (work / "brief.txt").exists():
+        old_brief = (work / "brief.txt").read_text(encoding="utf-8")
+    if brief != old_brief and (work / "state.json").exists():
+        archive = work.parent / f".{source.stem}-prev-{int(time.time())}"
+        work.rename(archive)
+    work.mkdir(parents=True, exist_ok=True)
+    if brief:
+        (work / "brief.txt").write_text(brief, encoding="utf-8")
     os.environ["VIDEO_S_WHISPER_MODEL"] = str(config.model)
     client = LLMClient(qwen4_config(config.llm_base, config.llm_model, vision=config.vision))
-    pipeline = Pipeline(root, source, work, llm=client, answers=answers or _stdin_answers)
+    pipeline = Pipeline(root, source, work, llm=client, answers=answers or _stdin_answers,
+                        brief=brief)
     plan = pipeline.run()
     final = postprod.run(
         source, root,
@@ -52,6 +64,7 @@ def main(argv=None):
     parser.add_argument("--no-silence", action="store_true")
     parser.add_argument("--keep-default", type=float)
     parser.add_argument("--keep-logical", type=float)
+    parser.add_argument("--brief", default="")
     args = parser.parse_args(argv)
     config = Config.load(args.config)
     if args.root:
@@ -63,7 +76,7 @@ def main(argv=None):
     if args.keep_logical is not None:
         config.keep_logical = args.keep_logical
     try:
-        result = run(args.source, config, answers=_stdin_answers)
+        result = run(args.source, config, answers=_stdin_answers, brief=args.brief)
     except Exception as e:
         print(f"ошибка: {e}", file=sys.stderr)
         return 2

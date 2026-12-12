@@ -143,7 +143,7 @@ def _validate_chapters(data, chunk, first_id, last_id):
     return out
 
 
-def content_map(segments, llm):
+def content_map(segments, llm, brief=""):
     """Build a compact chapter map from transcript blocks. Empty on failure."""
     if not segments or llm is None:
         return {"chapters": []}
@@ -153,7 +153,7 @@ def content_map(segments, llm):
     for start in range(0, n, 60):
         chunk = segments[start:start + 60]
         lines = [f"[{s['id']}] {float(s['start']):.1f}-{float(s['end']):.1f} {s['text']}" for s in chunk]
-        user = "\n".join(lines)
+        user = ("Пожелания Михи: " + brief.strip() + "\n\n" if brief.strip() else "") + "\n".join(lines)
         last_err = None
         for _ in range(2):
             try:
@@ -172,7 +172,7 @@ def content_map(segments, llm):
     return {"chapters": chapters}
 
 
-def resolve_asks(blocks, segments, llm, map_data):
+def resolve_asks(blocks, segments, llm, map_data, brief=""):
     """Resolve ask blocks with whole-video context. Failure keeps the block."""
     system = _load_prompt("resolve_ask.md")
     context = _context_text(map_data)
@@ -185,7 +185,8 @@ def resolve_asks(blocks, segments, llm, map_data):
             s = seg_by_id.get(sid)
             if s:
                 lines.append(f"[{sid}] {float(s['start']):.1f}-{float(s['end']):.1f} {s['text']}")
-        user = (context + "\n\n" if context else "") + "Спорный блок:\n" + "\n".join(lines)
+        brief_text = ("Пожелания Михи: " + brief.strip() + "\n\n") if brief.strip() else ""
+        user = brief_text + (context + "\n\n" if context else "") + "Спорный блок:\n" + "\n".join(lines)
         resolved = None
         for _ in range(2):
             try:
@@ -210,12 +211,13 @@ def resolve_asks(blocks, segments, llm, map_data):
 
 
 def storyboard(segments, llm, duration_s, fps=None, source=None, vision_sensor=None,
-               map_data=None, resolve_ambiguities=False):
+               map_data=None, resolve_ambiguities=False, brief=""):
     if not segments:
         raise PlannerError("no segments")
     duration_s = float(duration_s)
     system = _load_prompt("storyboard_blocks.md")
     context = _context_text(map_data)
+    brief_text = ("Пожелания Михи: " + brief.strip() + "\n\n") if brief.strip() else ""
     blocks = []
     forced_edge_blocks = 0
     fallback_blocks = 0
@@ -227,7 +229,8 @@ def storyboard(segments, llm, duration_s, fps=None, source=None, vision_sensor=N
         lines = []
         for s in chunk:
             lines.append(f"[{s['id']}] {float(s['start']):.1f}-{float(s['end']):.1f} {s['text']}")
-        user = (context + "\n\nТекущий блок:\n" + "\n".join(lines)) if context else "\n".join(lines)
+        body = (context + "\n\nТекущий блок:\n" + "\n".join(lines)) if context else "\n".join(lines)
+        user = brief_text + body
         last_err = None
         parsed = None
         for attempt in range(2):
@@ -284,7 +287,7 @@ def storyboard(segments, llm, duration_s, fps=None, source=None, vision_sensor=N
                 visual.append({"seg": sid, **v})
         b["visual"] = visual
     if resolve_ambiguities and map_data:
-        resolve_asks(blocks, segments, llm, map_data)
+        resolve_asks(blocks, segments, llm, map_data, brief=brief)
     return {
         "source": source,
         "duration_s": duration_s,
@@ -293,6 +296,7 @@ def storyboard(segments, llm, duration_s, fps=None, source=None, vision_sensor=N
         "fallback_blocks": fallback_blocks,
         "vision": vision_summary,
         "content_map": map_data or {"chapters": []},
+        "brief": brief.strip(),
     }
 
 
@@ -307,6 +311,7 @@ def write_storyboard_md(storyboard, path):
     duration = storyboard.get("duration_s")
     duration_s = f"{float(duration):.1f}s" if duration is not None else "unknown"
     chapters = (storyboard.get("content_map") or {}).get("chapters") or []
+    brief = str(storyboard.get("brief", "")).strip()
     lines = [
         "# Раскадровка",
         "",
@@ -322,6 +327,10 @@ def write_storyboard_md(storyboard, path):
         f"- content_map: {len(chapters)} chapters",
         "",
     ]
+    if brief:
+        lines.append("## Пожелания")
+        lines.append(brief)
+        lines.append("")
     if chapters:
         lines.append("## Карта содержания")
         for c in chapters:
