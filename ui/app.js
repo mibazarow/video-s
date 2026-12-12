@@ -19,6 +19,7 @@ function setStatus(text, kind) {
 
 function syncControls() {
   el("start").disabled = running || !currentSource;
+  el("fallback").disabled = running || !currentSource;
   el("source-trigger").disabled = running || !sources.length;
 }
 
@@ -172,6 +173,23 @@ async function answer(value) {
   }
 }
 
+async function startFallback() {
+  if (!currentSource || running) return;
+  el("final").classList.add("hidden");
+  hideQuestion();
+  lines = [];
+  el("log").textContent = "";
+  try {
+    await api("/api/fallback", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ source: currentSource }),
+    });
+  } catch (e) {
+    logLine("Не удалось собрать без Resolve: " + e.message);
+  }
+}
+
 async function start() {
   if (!currentSource || running) return;
   el("final").classList.add("hidden");
@@ -307,6 +325,7 @@ document.addEventListener("click", (event) => {
 });
 
 el("start").addEventListener("click", start);
+el("fallback").addEventListener("click", startFallback);
 el("yes").addEventListener("click", () => answer("да"));
 el("no").addEventListener("click", () => answer("нет"));
 el("clear").addEventListener("click", () => { lines = []; el("log").textContent = EMPTY_LOG; });

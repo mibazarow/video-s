@@ -5,6 +5,8 @@ import time
 from pathlib import Path
 
 from video_s.gates import _normalize_text, _parse_srt, gate4_transcript_sane
+from video_s.tools.hallucinations import filter_segments
+from video_s.tools.silence import detect_silences
 
 FFMPEG = "/opt/homebrew/bin/ffmpeg"
 WHISPER = "/opt/homebrew/bin/whisper-cli"
@@ -13,6 +15,10 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 def model_path():
     return Path(os.environ.get("VIDEO_S_WHISPER_MODEL", PROJECT_ROOT / "models" / "ggml-large-v3.bin"))
+
+
+def vad_model_path():
+    return Path(os.environ.get("VIDEO_S_VAD_MODEL", PROJECT_ROOT / "models" / "ggml-silero-v5.1.2.bin"))
 FFMPEG_TIMEOUT_S = 600
 WHISPER_TIMEOUT_S = 1800
 
@@ -91,6 +97,11 @@ def transcribe(source, work_dir, terms_path=None):
     )
 
     argv = [WHISPER, "-m", str(model_path()), "-f", str(wav), "-l", "ru", "-bs", "5", "-of", str(transcript_dir / "source.raw"), "-osrt", "-ojf"]
+    vad_model = vad_model_path()
+    vad_status = "skipped(no-model)"
+    if vad_model.exists():
+        argv += ["--vad", "-vm", str(vad_model)]
+        vad_status = "enabled(silero)"
     terms_path = Path(terms_path) if terms_path else None
     if terms_path and terms_path.exists():
         terms = " ".join(line.strip() for line in terms_path.read_text(encoding="utf-8").splitlines() if line.strip())
@@ -109,7 +120,12 @@ def transcribe(source, work_dir, terms_path=None):
             continue
         segments.append({"id": len(segments) + 1, "start": seg["start"], "end": seg["end"], "text": text})
 
+    silences = detect_silences(source, work_dir)
+    segments, hallucinations = filter_segments(segments, wav, silences["silences"])
     segments, ladder_removed = _collapse_ladders(segments)
+    (transcript_dir / "hallucination_report.json").write_text(
+        json.dumps({"dropped": hallucinations, "silence_count": silences["count"]},
+                   ensure_ascii=False, indent=2), encoding="utf-8")
 
     lines = []
     for s in segments:
@@ -127,10 +143,11 @@ def transcribe(source, work_dir, terms_path=None):
     source_json = {
         "source": str(source),
         "language": "ru",
-        "vad": "skipped(no-model)",
+        "vad": vad_status,
         "model": "ggml-large-v3",
         "no_hallucination_filter": False,
-        "hallucination_filter": "ladder_collapse_only(M1: audio-energy)",
+        "hallucination_filter": "silence_energy+ladder_collapse",
+        "hallucinations_dropped": len(hallucinations),
         "ladder_collapsed": ladder_removed,
         "segment_filter": "drop_empty",
         "segments": segments,
@@ -141,7 +158,8 @@ def transcribe(source, work_dir, terms_path=None):
         "segments": segments,
         "total_duration_s": total_duration_s,
         "srt_paths": {"raw": str(raw_srt), "final": str(srt)},
-        "vad": "skipped(no-model)",
+        "vad": vad_status,
+        "hallucinations_dropped": len(hallucinations),
         "ladder_collapsed": ladder_removed,
         "elapsed_s": time.time() - started,
     }

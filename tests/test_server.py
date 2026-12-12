@@ -65,3 +65,17 @@ class TestBrief(unittest.TestCase):
                 time.sleep(0.05)
             self.assertEqual(received, ["оставить откаты"])
             self.assertEqual(app.status()["brief"], "оставить откаты")
+
+
+class TestFallback(unittest.TestCase):
+    def test_fallback_runner(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as td:
+            with mock.patch("video_s.server.fallback.run", return_value={"final": {"path": "/tmp/final.mp4"}}):
+                app = ServerApp(config=Config(root=Path(td)), run_job=fake_run)
+                app.start_fallback("a.mp4")
+                deadline = time.time() + 5
+                while time.time() < deadline and app.running:
+                    time.sleep(0.05)
+            self.assertFalse(app.running)
+            self.assertEqual(app.final, "/tmp/final.mp4")

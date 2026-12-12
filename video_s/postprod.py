@@ -5,13 +5,18 @@ import sys
 import time
 from pathlib import Path
 
+from video_s.gates_post import (gate10_band, gate11_ssim, gate12_band, gate13_subtitles,
+                                gate14_outputs, gate7_timeline, gate8_edges, gate9_duration,
+                                sha256_file)
 from video_s.noise_plan import expand_cuts, marker_cuts
 from video_s.resolve_api import LIB_PATH, MODULE_DIR
 from video_s.silence_plan import cuts_to_frames, merge_cuts, plan_pauses
 from video_s.state import JobState
+from video_s.tools.band_scan import scan as band_scan
 from video_s.tools.noise import detect_coughs
 from video_s.tools.probe import probe_source
 from video_s.tools.silence import detect_silences
+from video_s.tools.ssim import ssim_sample
 from video_s.tools.tonkode import tonkode_h264
 from video_s.tools.transcribe import transcribe
 
@@ -121,11 +126,15 @@ def cut_in_resolve(source, cuts, timeline_name="video-final", offset=3):
         raise RuntimeError("timeline has no video/audio items")
     project.SetCurrentTimeline(timeline)
     pm.SaveProject()
+    items = [(int(it.GetStart()), int(it.GetEnd()))
+             for it in timeline.GetItemListInTrack("video", 1)]
     return {
         "timeline": timeline_name,
         "source_end_frame": source_end,
         "cuts": cuts,
         "kept": kept,
+        "items": items,
+        "expected_frames": expected,
         "offset": offset,
         "duration_frames": actual,
         "fps": float(project.GetSetting("timelineFrameRate")),
@@ -249,17 +258,34 @@ def run(source, root, offset=3, remove_silence=True, remove_coughs=True,
                   "candidates": len(noise["candidates"]), "cuts": cough_cuts}
         print(f"postprod: cough cuts {len(cough_cuts)} / {sum(b-a for a,b in cough_cuts):.1f}s "
               f"(candidates {len(noise['candidates'])})", flush=True)
+    source_sha = sha256_file(source)
     cut = cut_in_resolve(source, cuts, offset=offset)
+    gates = {
+        "7": gate7_timeline(cut["items"], cut["duration_frames"]),
+        "8": gate8_edges(plan_cuts, cut["source_end_frame"], fps),
+        "9": gate9_duration(cut["expected_frames"], cut["duration_frames"]),
+    }
     print(f"postprod: cut timeline {cut['duration_s']:.1f}s, {cut['removed_frames']} frames removed", flush=True)
+    print("postprod: gates 7-9 done", flush=True)
     h265 = render_h265(out)
     print(f"postprod: H.265 {h265['path']}", flush=True)
     final = tonkode_h264(h265["path"], out / "video-final.mp4", log_path=work / "logs" / "tonkode.log")
     print(f"postprod: H.264 {final['path']}", flush=True)
+    print("postprod: gates 10-12 (band/ssim)...", flush=True)
+    gates["10"] = gate10_band(band_scan(h265["path"]))
+    gates["11"] = gate11_ssim(ssim_sample(h265["path"], final["path"], cut["duration_s"]))
+    gates["12"] = gate12_band(band_scan(final["path"]))
+    print("postprod: gates 10-12 done", flush=True)
     subs = make_subtitles(final["path"], work / "subtitles", terms_path=root / "terms.txt")
+    gates["13"] = gate13_subtitles(subs["path"])
+    gates["14"] = gate14_outputs(final["path"], subs["path"], source, source_sha)
     report = {"source": str(source), "cut": cut, "pauses": pauses, "coughs": coughs,
-              "h265": h265, "final": final, "subtitles": subs}
+              "h265": h265, "final": final, "subtitles": subs, "gates": gates}
     (work / "postprod.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     (out / "report.md").write_text(_report_md(report), encoding="utf-8")
+    failed = [k for k, g in gates.items() if not g.get("ok")]
+    if failed:
+        raise RuntimeError("postprod gates failed: " + ", ".join(failed))
     return report
 
 
@@ -283,6 +309,7 @@ def _report_md(report):
         f"- final: {report['final']['path']} ({report['final']['bytes']} bytes)",
         f"- subtitles: {report['subtitles']['path']} ({report['subtitles']['bytes']} bytes,"
         f" {report['subtitles']['segments']} segments)",
+        f"- gates: " + ", ".join(f"{k}='ok'" if v.get("ok") else f"{k}=FAIL({v.get('reason')})" for k, v in report["gates"].items()),
         "",
     ]
     return "\n".join(lines)
