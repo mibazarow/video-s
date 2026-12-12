@@ -1,7 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 
 use tauri::Manager;
@@ -26,6 +26,14 @@ fn repo_root() -> PathBuf {
         }
         return path;
     }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(contents) = exe.parent().and_then(|p| p.parent()) {
+            let resources = contents.join("Resources");
+            if resources.join("video_s").is_dir() {
+                return resources;
+            }
+        }
+    }
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     manifest.parent().unwrap_or(&manifest).to_path_buf()
 }
@@ -33,11 +41,27 @@ fn repo_root() -> PathBuf {
 fn start_server(root: &Path) -> Option<Child> {
     let python = std::env::var("VIDEO_S_PYTHON")
         .unwrap_or_else(|_| "/opt/homebrew/bin/python3.14".to_string());
-    Command::new(python)
-        .args(["-m", "video_s.server"])
-        .current_dir(root)
-        .spawn()
-        .ok()
+    let _ = std::fs::write("/tmp/video-s-start.log",
+        format!("root={}\npython={}\n", root.display(), python));
+    let mut command = Command::new(&python);
+    command.args(["-m", "video_s.server"]).current_dir(root);
+    if let Ok(home) = std::env::var("HOME") {
+        let models = PathBuf::from(home).join("Library/Application Support/VIDEO-S/models");
+        let model = models.join("ggml-large-v3.bin");
+        if model.exists() {
+            command.env("VIDEO_S_WHISPER_MODEL", &model);
+        }
+        let vad = models.join("ggml-silero-v5.1.2.bin");
+        if vad.exists() {
+            command.env("VIDEO_S_VAD_MODEL", &vad);
+        }
+    }
+    if let Ok(log) = std::fs::File::create("/tmp/video-s-daemon.log") {
+        if let Ok(err) = log.try_clone() {
+            command.stdout(Stdio::from(log)).stderr(Stdio::from(err));
+        }
+    }
+    command.spawn().ok()
 }
 
 #[tauri::command]
