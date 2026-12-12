@@ -557,6 +557,18 @@ button:disabled:active { transform: none; }
   border-radius: 999px;
 }
 
+.top-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.status.llm { cursor: pointer; }
+.status.llm:hover { border-color: var(--accent); }
+.status.llm.ok { color: var(--ok); }
+.status.llm.err { color: var(--err); }
+
 .dot { width: 8px; height: 8px; border-radius: 50%; background: #9a8d7d; }
 .dot.ok { background: var(--ok); }
 .dot.busy { background: var(--busy); animation: pulse 1.4s ease-in-out infinite; }

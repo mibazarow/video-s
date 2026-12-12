@@ -17,12 +17,13 @@ UI = ROOT / "ui"
 ANSWER_TIMEOUT_S = 3600
 
 
-def human_error(message):
+def human_error(message, base=""):
     low = str(message).lower()
+    where = f" по адресу {base}" if base else ""
     if any(k in low for k in ("urlopen", "no route to host", "connection refused",
                               "timed out", "qwen", "llm")):
-        return ("Нет связи с локальной Qwen4.",
-                "Проверь, что сервер Qwen запущен на 192.168.1.122:8080. Транскрипт сохранён; "
+        return (f"Нет связи с локальной Qwen4{where}.",
+                "Проверь, что сервер Qwen запущен и доступен. Транскрипт сохранён; "
                 "нажми «Повторить». Поле «Что учесть» не меняй, иначе задача начнётся заново.")
     if "раскадровк" in low or "storyboard" in low:
         return ("Qwen не разметил раскадровку.",
@@ -117,7 +118,9 @@ class ServerApp:
         self.error_hint = ""
 
     def _run(self, source, answers, brief=""):
-        return run_app(source, self.config, answers=answers, brief=brief)
+        llm = self._get_llm()
+        print(f"Qwen: {llm.config.base_url} · {llm.config.model}", flush=True)
+        return run_app(source, self.config, answers=answers, brief=brief, llm=llm)
 
     def start(self, source, brief=""):
         brief = str(brief).strip()[:4000]
@@ -149,7 +152,7 @@ class ServerApp:
             self.running = False
             self.bus.emit({"type": "aborted", "message": str(e)})
         except Exception as e:
-            human, hint = human_error(e)
+            human, hint = human_error(e, self.config.llm_base)
             self.error = human
             self.error_hint = hint
             self.running = False
@@ -177,8 +180,30 @@ class ServerApp:
 
     def _get_llm(self):
         if self.llm is None:
-            self.llm = LLMClient(qwen4_config(self.config.llm_base, self.config.llm_model, vision=False))
+            self.llm = LLMClient(qwen4_config(self.config.llm_base, self.config.llm_model,
+                                              vision=self.config.vision, prefer_loaded=True))
         return self.llm
+
+    def llm_status(self):
+        base = self.config.llm_base
+        try:
+            client = self._get_llm()
+            models = client.list_models(timeout=5)
+            loaded = []
+            for m in models:
+                if not isinstance(m, dict) or not m.get("id"):
+                    continue
+                if "qwen4" not in str(m["id"]).lower():
+                    continue
+                status = m.get("status")
+                if (m.get("loaded") is True or m.get("state") == "loaded"
+                        or (isinstance(status, dict) and status.get("value") == "loaded")):
+                    loaded.append(m["id"])
+            if loaded and client.config.model not in loaded:
+                client.config.model = loaded[0]
+            return {"ok": True, "base": base, "model": client.config.model, "loaded": loaded}
+        except Exception as e:
+            return {"ok": False, "base": base, "model": self.config.llm_model, "error": str(e)}
 
     def _chat(self, message, question):
         self.bus.emit({"type": "chat_pending", "on": True})
@@ -279,6 +304,9 @@ def make_handler(state):
             path = self.path.split("?", 1)[0]
             if path == "/api/status":
                 self._json(200, state.status())
+                return
+            if path == "/api/llm":
+                self._json(200, state.llm_status())
                 return
             if path == "/api/sources":
                 self._json(200, {"sources": state.sources()})

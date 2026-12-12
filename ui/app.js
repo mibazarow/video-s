@@ -234,6 +234,30 @@ async function loadSources() {
   }
 }
 
+async function checkLLM() {
+  const pill = el("llm-check");
+  pill.className = "status llm";
+  pill.textContent = "Qwen: проверка…";
+  try {
+    const result = await api("/api/llm");
+    const loaded = Array.isArray(result.loaded) ? result.loaded : [];
+    if (result.ok) {
+      pill.className = "status llm ok";
+      pill.textContent = "Qwen: ok";
+      pill.title = result.base + " · " + result.model
+        + (loaded.length ? " · загружен: " + loaded.join(", ") : "");
+    } else {
+      pill.className = "status llm err";
+      pill.textContent = "Qwen: нет связи";
+      pill.title = (result.base || "") + " · " + (result.error || "");
+    }
+  } catch (e) {
+    pill.className = "status llm err";
+    pill.textContent = "Qwen: нет связи";
+    pill.title = String(e);
+  }
+}
+
 async function loadStatus() {
   try {
     const status = await api("/api/status");
@@ -474,6 +498,7 @@ document.addEventListener("click", (event) => {
 
 el("start").addEventListener("click", start);
 el("retry").addEventListener("click", start);
+el("llm-check").addEventListener("click", checkLLM);
 el("journal").addEventListener("click", () => {
   el("log").scrollIntoView({ behavior: "smooth", block: "center" });
   el("log").focus();
@@ -512,3 +537,4 @@ setRunning(false);
 connectEvents();
 loadSources();
 loadStatus();
+checkLLM();

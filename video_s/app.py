@@ -21,7 +21,7 @@ def _stdin_answers(prompt):
         print("Ответь «да» или «нет».")
 
 
-def run(source, config, answers=None, brief=""):
+def run(source, config, answers=None, brief="", llm=None):
     root = Path(config.root).expanduser().resolve()
     source = Path(source).expanduser()
     if not source.is_absolute():
@@ -41,7 +41,7 @@ def run(source, config, answers=None, brief=""):
     if brief:
         (work / "brief.txt").write_text(brief, encoding="utf-8")
     os.environ["VIDEO_S_WHISPER_MODEL"] = str(config.model)
-    client = LLMClient(qwen4_config(config.llm_base, config.llm_model, vision=config.vision))
+    client = llm or LLMClient(qwen4_config(config.llm_base, config.llm_model, vision=config.vision))
     pipeline = Pipeline(root, source, work, llm=client, answers=answers or _stdin_answers,
                         brief=brief)
     plan = pipeline.run()

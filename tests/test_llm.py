@@ -1,7 +1,8 @@
 import json
 import unittest
+from unittest import mock
 
-from video_s.llm import LLMClient, LLMConfig, LLMError, LLMResponse
+from video_s.llm import LLMClient, LLMConfig, LLMError, LLMResponse, qwen4_config
 
 
 def make_config():
@@ -110,6 +111,36 @@ class TestChat(unittest.TestCase):
         with self.assertRaises(LLMError):
             client.chat([{"role": "user", "content": "hi"}])
         self.assertEqual(len(calls), 2)
+
+
+class TestConfig(unittest.TestCase):
+    @mock.patch("video_s.llm.LLMClient.list_models")
+    def test_prefers_loaded_qwen4(self, list_models):
+        list_models.return_value = [
+            {"id": "Qwen4-35B-A3B", "status": {"value": "unloaded"}},
+            {"id": "Qwen4-UD-Q8", "status": {"value": "loaded"}},
+        ]
+        cfg = qwen4_config(base_url="http://test.local/v1",
+                           model="Qwen4-35B-A3B", prefer_loaded=True)
+        self.assertEqual(cfg.model, "Qwen4-UD-Q8")
+
+    @mock.patch("video_s.llm.LLMClient.list_models")
+    def test_keeps_configured_when_loaded(self, list_models):
+        list_models.return_value = [
+            {"id": "Qwen4-35B-A3B", "status": {"value": "loaded"}},
+        ]
+        cfg = qwen4_config(base_url="http://test.local/v1",
+                           model="Qwen4-35B-A3B", prefer_loaded=True)
+        self.assertEqual(cfg.model, "Qwen4-35B-A3B")
+
+    def test_transport_error_includes_url(self):
+        def transport(url, payload, timeout):
+            raise OSError("boom")
+
+        client = LLMClient(make_config(), transport=transport)
+        with self.assertRaises(LLMError) as ctx:
+            client.chat([{"role": "user", "content": "hi"}])
+        self.assertIn("http://test.local/v1/chat/completions", str(ctx.exception))
 
 
 if __name__ == "__main__":

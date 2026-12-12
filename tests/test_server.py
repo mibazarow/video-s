@@ -2,6 +2,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 from video_s.config import Config
 from video_s.pipeline import PipelineAborted
@@ -78,6 +79,23 @@ class TestStageEvents(unittest.TestCase):
         self.assertEqual(events[0]["stage"], "transcribe")
         self.assertEqual(events[0]["text"], "Транскрипт: 303 сегмента")
         self.assertEqual(events[1], {"type": "log", "line": "Транскрипт: 303 сегмента"})
+
+
+class TestLLMStatus(unittest.TestCase):
+    def test_reports_loaded_model(self):
+        class FakeLLM:
+            def __init__(self):
+                self.config = SimpleNamespace(model="Qwen4-UD-Q8")
+
+            def list_models(self, timeout=15):
+                return [{"id": "Qwen4-UD-Q8", "status": {"value": "loaded"}}]
+
+        with tempfile.TemporaryDirectory() as td:
+            app = ServerApp(config=Config(root=Path(td)), llm=FakeLLM())
+            status = app.llm_status()
+        self.assertTrue(status["ok"])
+        self.assertEqual(status["model"], "Qwen4-UD-Q8")
+        self.assertEqual(status["loaded"], ["Qwen4-UD-Q8"])
 
 
 class TestAnswers(unittest.TestCase):

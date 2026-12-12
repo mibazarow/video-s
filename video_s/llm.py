@@ -114,22 +114,28 @@ class LLMClient:
                 latency_s=latency,
                 raw_usage=dict(usage),
             )
-        raise LLMError(last_err or "LLM call failed")
+        raise LLMError(f"{url}: {last_err or 'LLM call failed'}")
 
-    def list_models(self):
+    def list_models(self, timeout=15):
         url = self.config.base_url.rstrip("/") + "/models"
         try:
-            status, body = _default_get(url, 15)
+            status, body = _default_get(url, timeout)
         except Exception as e:
-            raise LLMError(f"{type(e).__name__}: {e}")
+            raise LLMError(f"{url}: {type(e).__name__}: {e}")
         if status >= 400:
-            raise LLMError(f"HTTP {status}: {_body_tail(body)}")
+            raise LLMError(f"{url}: HTTP {status}: {_body_tail(body)}")
         data = body.get("data") if isinstance(body, dict) else None
         if not isinstance(data, list):
             data = body.get("models") if isinstance(body, dict) else None
         if not isinstance(data, list):
             raise LLMError(f"unexpected /models body: {_body_tail(body)}")
         return data
+
+
+def _is_loaded(model):
+    status = model.get("status")
+    return (model.get("loaded") is True or model.get("state") == "loaded"
+            or (isinstance(status, dict) and status.get("value") == "loaded"))
 
 
 def default_model(base_url=None):
@@ -144,34 +150,38 @@ def default_model(base_url=None):
     except Exception:
         return DEFAULT_MODEL
     ids = [m.get("id") for m in models if isinstance(m, dict) and m.get("id")]
-    if DEFAULT_MODEL in ids:
+    loaded = [m.get("id") for m in models
+              if isinstance(m, dict) and m.get("id") and "qwen4" in str(m.get("id")).lower()
+              and _is_loaded(m)]
+    if DEFAULT_MODEL in loaded:
         return DEFAULT_MODEL
-    for m in models:
-        if not isinstance(m, dict):
-            continue
-        mid = m.get("id") or ""
-        if "qwen4" not in mid.lower():
-            continue
-        status = m.get("status")
-        loaded = m.get("loaded") is True or m.get("state") == "loaded" or (
-            isinstance(status, dict) and status.get("value") == "loaded"
-        )
-        if loaded:
-            return mid
+    if loaded:
+        return loaded[0]
     for mid in ids:
         if "qwen4" in mid.lower():
             return mid
     return DEFAULT_MODEL
 
 
-def qwen4_config(base_url=None, model=None, vision=True):
+def qwen4_config(base_url=None, model=None, vision=True, prefer_loaded=False):
     base = base_url or os.environ.get("VIDEO_S_LLM_BASE", DEFAULT_BASE)
     vision_env = os.environ.get("VIDEO_S_VISION")
     if vision_env is not None:
         vision = vision_env.strip() not in ("0", "false", "no", "off")
+    chosen = model or DEFAULT_MODEL
+    if prefer_loaded:
+        try:
+            models = LLMClient(LLMConfig(base_url=base, model=chosen)).list_models(timeout=5)
+        except Exception:
+            models = []
+        loaded = [m.get("id") for m in models
+                  if isinstance(m, dict) and m.get("id") and "qwen4" in str(m.get("id")).lower()
+                  and _is_loaded(m)]
+        if loaded and chosen not in loaded:
+            chosen = loaded[0]
     return LLMConfig(
         base_url=base,
-        model=model or default_model(base),
+        model=chosen,
         vision=vision,
         chat_template_kwargs=dict(QWEN4_CHAT_TEMPLATE_KWARGS),
     )
