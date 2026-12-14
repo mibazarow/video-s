@@ -284,7 +284,7 @@ class Pipeline:
                 raise PipelineError("storyboard changed after approval")
         plan_md = self.work_dir / "plan" / "plan.md"
         if not plan_md.exists():
-            print("stage:plan План: Qwen собирает вырезки из раскадровки…", flush=True)
+            print("stage:plan План: собираю вырезки из раскадровки…", flush=True)
             segments = self._load_segments()
             duration_s = self._duration()
             fps = self._fps()
